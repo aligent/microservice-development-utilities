@@ -8,7 +8,7 @@ Opinionated AWS SDK wrappers with Powertools logging and X-Ray tracing baked in.
 npm install @aligent/aws-wrappers
 ```
 
-Requires **Node 18 or later**. The package is compiled to ES2022 and ships native `class` declarations, so older runtimes fail at import time with a syntax error rather than degrading gracefully.
+Requires **Node 20 or later**, the minimum the underlying `@aws-sdk/*` v3 clients support. The package is compiled to ES2022 and ships native `class` declarations, so older runtimes fail at import time with a syntax error rather than degrading gracefully.
 
 ## Conventions
 
@@ -27,9 +27,9 @@ Every wrapper emits one `logger.info` line per SDK call with a per-method safe-f
 
 ### Batch semantics
 
-Batch methods split your entries into chunks of the size the AWS API allows and send one request per chunk. AWS reports rejected entries inside an otherwise successful response, so a resolved request does not mean every entry was accepted. Currently covered: `SQSService.sendMessageBatch` and `SQSService.deleteMessageBatch`.
+Batch methods split your entries into chunks of the size the AWS API allows and send one request per chunk. AWS reports rejected entries inside an otherwise successful response, so a resolved request does not mean every entry was accepted. Currently covered: `SQSService.sendMessageBatch`, `SQSService.deleteMessageBatch`, `SNSService.publishBatch`, `SESService.sendBulkEmail`, `EventBridgeService.putEvents`, `S3Service.deleteObjects`, `S3Service.emptyBucket`, `DynamoDBService.batchGet`, `DynamoDBService.batchWrite` and, when `required` is set, `SSMService.getParameters`.
 
-Every chunk is sent first. If any entry was rejected, the method then throws a single `BatchOperationError`. A call where nothing was rejected returns the per-chunk SDK outputs exactly as before.
+Every chunk is sent first. If any entry was rejected, the method then throws a single `BatchOperationError`. A call where nothing was rejected returns exactly what it did before.
 
 ```ts
 import { BatchOperationError } from '@aligent/aws-wrappers';
@@ -39,6 +39,8 @@ try {
 } catch (error) {
     if (error instanceof BatchOperationError) {
         // error.results — the raw SDK output of every chunk, including what succeeded
+        //                 (empty for SSM, per-page deleted keys for S3 emptyBucket,
+        //                 the single last output for DynamoDB)
         // error.failed  — [{ id, code, message }] for every rejected entry
         const failedIds = new Set(error.failed.map(entry => entry.id));
         await retry(entries.filter(entry => failedIds.has(entry.Id)));
@@ -48,9 +50,12 @@ try {
 }
 ```
 
-- `failed` carries only the entry identifier, error code and message — never message bodies, attributes or any other payload.
+- `failed` carries only the entry identifier, error code and message — never message bodies, attributes or any other payload. For S3 the identifier is the object key; for SSM it is the parameter path.
+- `EventBridgeService.putEvents` and `SESService.sendBulkEmail` entries have no identifier of their own, so for those methods `id` is the entry's index in the `Entries` / `BulkEmailEntries` list you passed in, as a string.
+- DynamoDB batch entries have no identifier either, and the key or item is caller data that must stay out of `failed`, so `id` is `<table>[<index>]`, the position within that table's still-unprocessed list — see the DynamoDB section.
 - The error has a stable `name` of `'BatchOperationError'`. If both the CJS and ESM builds of this package can be loaded in one process, check `error.name` instead of `instanceof`.
 - A warning is logged with the failure count and error codes, and no payload, at every log level.
+- **Don't log the error object itself.** `results` is an enumerable property, and the Powertools logger serialises every enumerable property of an error it is given, so `logger.error('…', error)` (or `{ error }`) writes `results` to the log. For the DynamoDB batch methods that holds your keys, items and the items you fetched. Log `error.name`, `error.message` and `error.failed` instead, and read `error.results` only to retry or recover.
 - Request-level SDK exceptions (throttling, access denied, network errors) are **not** wrapped. They propagate unchanged and immediately, so earlier chunks may already have been sent and the caller cannot tell which. Treat those as "outcome unknown" and make the operation safe to repeat.
 
 ### X-Ray outside Lambda
@@ -104,9 +109,27 @@ await s3.deleteObjects('my-bucket', ['key1', 'key2']); // auto-chunked to 1000 k
 await s3.emptyBucket('my-bucket');                     // unversioned buckets only — see below
 ```
 
+`getJsonObject` and `getAllObjects` throw when an object body is not valid JSON. The error names the object (`s3://bucket/key`) and deliberately carries none of its content, unlike the native `SyntaxError`, which quotes a snippet of the input. `getAllObjects` stops at the first bad object.
+
+`deleteObjects` and `emptyBucket` throw a `BatchOperationError` when S3 reports that it could not delete one or more keys — see "Batch semantics". `failed[].id` is the object key.
+
+`emptyBucket` returns only the keys that were actually deleted. A page with failures does not stop the run: every page is attempted, then one aggregated `BatchOperationError` is thrown. Its `results` hold one `{ deletedKeys }` per page, so the caller can tell which keys were deleted and which failed:
+
+```ts
+try {
+    const deleted = await s3.emptyBucket('my-bucket');
+} catch (error) {
+    if (error instanceof BatchOperationError) {
+        const deleted = error.results.flatMap(page => page.deletedKeys);
+        const stuck = error.failed.map(entry => entry.id); // [{ id: key, code, message }]
+    }
+    throw error;
+}
+```
+
 Input shapes are intentionally tight (`Bucket`, `Key`, `Body` and similar). Callers needing SDK-specific options like server-side encryption or tagging should use `S3Client` directly.
 
-`emptyBucket` streams the listing page-by-page and delegates each page to `deleteObjects`, so peak memory stays bounded by one page regardless of bucket size. It empties **unversioned buckets only**: it paginates `ListObjectsV2`, which reports current object versions and never noncurrent versions or delete markers. Against a versioned bucket the call succeeds and the bucket then *looks* empty to `ListObjectsV2` — but the deletes only added delete markers, so every object version is still stored. You will still be billed for that storage, and `DeleteBucket` will fail with `BucketNotEmpty`. Emptying a versioned bucket needs `ListObjectVersions` plus per-version deletes — use `S3Client` directly.
+`emptyBucket` streams the listing page-by-page and delegates each page to `deleteObjects`, so only one page of SDK responses is held at a time; the list of deleted keys it returns is the one thing that grows with the bucket. It empties **unversioned buckets only**: it paginates `ListObjectsV2`, which reports current object versions and never noncurrent versions or delete markers. Against a versioned bucket the call succeeds and the bucket then *looks* empty to `ListObjectsV2` — but the deletes only added delete markers, so every object version is still stored. You will still be billed for that storage, and `DeleteBucket` will fail with `BucketNotEmpty`. Emptying a versioned bucket needs `ListObjectVersions` plus per-version deletes — use `S3Client` directly.
 
 ## DynamoDB
 
@@ -151,7 +174,8 @@ const { Attributes } = await ddb.updateItem<MyKey, { value: number }>({
 await ddb.deleteItem({ TableName: 'my-table', Key: { pk: 'abc' } });
 
 // batchWrite retries UnprocessedItems with jittered exponential backoff
-// (5 attempts, 200ms base) and throws if any remain after the final attempt.
+// (5 attempts, 200ms base) and throws a BatchOperationError if any remain
+// after the final attempt — see below.
 await ddb.batchWrite({
     RequestItems: {
         'my-table': [{ PutRequest: { Item: { pk: 'abc' } } }],
@@ -187,7 +211,23 @@ for await (const item of ddb.paginateItems<{ pk: string }>({
 
 `Limit` on `paginateItems` / `paginateScan` is applied by DynamoDB per request, and both methods walk every page until `LastEvaluatedKey` is exhausted. Passing `Limit: 10` therefore yields *every* matching item in pages of 10, not the first 10. Because both return an `AsyncGenerator`, `break` calls its `return()`, which unwinds the pagination and issues no further requests — that is how you bound the number of items. `Limit` is still the right knob for tuning per-request consumed capacity and page memory; it just doesn't stop the walk.
 
-`batchGet` is **not** generic — its `Responses` field is a multi-table record whose item shapes can differ per table, so no single generic can soundly describe it. Callers should narrow the result type at the call site. Like `batchWrite`, it retries non-empty `UnprocessedKeys` with jittered exponential backoff (5 attempts, 200ms base), merging `Responses` across attempts and throwing if keys remain unprocessed after the final attempt.
+`batchGet` is **not** generic — its `Responses` field is a multi-table record whose item shapes can differ per table, so no single generic can soundly describe it. Callers should narrow the result type at the call site. Like `batchWrite`, it retries non-empty `UnprocessedKeys` with jittered exponential backoff (5 attempts, 200ms base), merging `Responses` across attempts.
+
+When items or keys are still unprocessed after the final attempt, `batchGet` and `batchWrite` throw a `BatchOperationError` (see "Batch semantics") rather than a plain `Error`, so a caller that caught `Error` and matched the old `batchGet failed after 5 attempts` message must match on the error `name` instead. Nothing is lost: `error.results` holds one output, and its `UnprocessedKeys` / `UnprocessedItems` are exactly what is left to retry. For `batchGet` that output also carries the `Responses` merged across every attempt, so the items already retrieved are still available:
+
+```ts
+try {
+    return await ddb.batchGet({ RequestItems: { 'my-table': { Keys: keys } } });
+} catch (error) {
+    if (error instanceof BatchOperationError) {
+        const [partial] = error.results; // { Responses, UnprocessedKeys, ... }
+        // retry partial.UnprocessedKeys later, keep partial.Responses
+    }
+    throw error;
+}
+```
+
+`failed` has one entry per pending key or item, with `code` `UnprocessedKeys` or `UnprocessedItems`. Because the key or item is your data and must stay out of the error message and logs, `failed[].id` is `<table>[<index>]`, the position within `results[0].UnprocessedKeys[table].Keys` (or `results[0].UnprocessedItems[table]`). `results` does carry that data, as it is what you asked for or sent, so don't log `results` or the error object itself: the Powertools logger serialises an error's enumerable properties, `results` included (see [Batch semantics](#batch-semantics)).
 
 ## Secrets Manager
 
@@ -200,7 +240,7 @@ const raw = await secrets.getSecret('my-secret-name');
 const config = await secrets.getJsonSecret<MySecretShape>('my-secret-name');
 ```
 
-`getSecret` throws when the response has no `SecretString` (e.g. a binary-only secret). `getJsonSecret` additionally throws if the secret value is not valid JSON. `VersionId` / `VersionStage` aren't exposed — use `SecretsManagerClient` directly if you need version pinning.
+`getSecret` throws when the response has no `SecretString` (e.g. a binary-only secret). `getJsonSecret` additionally throws if the secret value is not valid JSON; that error names the secret and deliberately carries none of its value, unlike the native `SyntaxError`, which quotes a snippet of the input. `VersionId` / `VersionStage` aren't exposed — use `SecretsManagerClient` directly if you need version pinning.
 
 ```ts
 // Write operations. Prefer IaC (CDK / Terraform) for secret lifecycle;
@@ -290,6 +330,81 @@ const groups = await scheduler.listScheduleGroups();
 await scheduler.deleteScheduleGroup({ Name: 'integrations' });
 ```
 
+## EventBridge
+
+Publishes events to an event bus. `putEvents` takes the SDK input unchanged — `Detail` stays a JSON string you serialise yourself.
+
+```ts
+import { BatchOperationError, EventBridgeService } from '@aligent/aws-wrappers';
+
+const eventBridge = new EventBridgeService();
+
+// Auto-chunks Entries to the EventBridge-enforced 10-entry limit and throws a
+// BatchOperationError if EventBridge rejects any entry — see "Batch semantics".
+// Chunking is by count only: a chunk over the 256 KB request limit fails at the
+// SDK as a request-level error.
+try {
+    await eventBridge.putEvents({
+        Entries: orders.map(order => ({
+            Source: 'orders.service',
+            DetailType: 'OrderCreated',
+            Detail: JSON.stringify(order),
+        })),
+    });
+} catch (error) {
+    if (error instanceof BatchOperationError) {
+        // failed[].id is the index in the Entries list you passed in, as a string.
+        const failedIndexes = new Set(error.failed.map(entry => Number(entry.id)));
+        await retry(orders.filter((_, index) => failedIndexes.has(index)));
+        return;
+    }
+    throw error;
+}
+```
+
+The wrapper does not retry. At INFO the log line shows only the endpoint id and the entry count, because `Detail` and `Resources` carry payloads.
+
+## Lambda
+
+Invokes another Lambda function. `invoke` takes the SDK input unchanged and returns the SDK output unchanged — `Payload` stays a `Uint8Array` you serialise and decode yourself. Choose sync, async or dry-run with `InvocationType`; omitting it means a synchronous call.
+
+```ts
+import { LambdaFunctionError, LambdaService } from '@aligent/aws-wrappers';
+
+const lambda = new LambdaService();
+
+// Lambda answers HTTP 200 even when the invoked function threw, flagging it with
+// FunctionError on the response. invoke() turns that marker into a thrown
+// LambdaFunctionError so a failed invocation can't be mistaken for a success.
+try {
+    const { Payload } = await lambda.invoke({
+        FunctionName: 'pricing-service',
+        Payload: new TextEncoder().encode(JSON.stringify({ sku: 'ABC-123' })),
+    });
+    const price = JSON.parse(Payload?.transformToString() ?? 'null');
+} catch (error) {
+    if (error instanceof LambdaFunctionError) {
+        // functionError is 'Handled' or 'Unhandled'; errorType and errorMessage are
+        // parsed from the function's error payload, or undefined if it isn't the usual shape.
+        console.error(error.functionName, error.functionError, error.errorType, error.errorMessage);
+    }
+    throw error;
+}
+
+// Fire-and-forget: the response only confirms the request was accepted.
+await lambda.invoke({
+    FunctionName: 'audit-writer',
+    InvocationType: 'Event',
+    Payload: new TextEncoder().encode(JSON.stringify(auditRecord)),
+});
+```
+
+- `LambdaFunctionError` carries the function name, the SDK's function error value, and the error type and message parsed from the payload. It deliberately excludes the raw SDK output and the stack trace, because either can contain your payload or PII. A warning with only the function name and function error value is logged.
+- The error has a stable `name` of `'LambdaFunctionError'`. If both the CJS and ESM builds of this package can be loaded in one process, check `error.name` instead of `instanceof`.
+- The function error marker only appears on synchronous responses, so async (`Event`) and `DryRun` calls return without throwing. **Failures of asynchronous invocations are not observable by the wrapper** — configure a dead-letter queue or destination on the invoked function.
+- Request-level SDK exceptions (throttling, access denied, network errors) are not wrapped and propagate unchanged.
+- At INFO the log line shows only the function name, invocation type, qualifier, log type and tenant id. `Payload` and `ClientContext` are omitted, and responses are never logged.
+
 ## SSM Parameter Store
 
 ```ts
@@ -301,7 +416,8 @@ const apiKey = await ssm.getParameter('/myapp/api-key');
 
 // Supply an alias-to-path map — the result is keyed by the aliases so the
 // SSM path is only mentioned at the call site. Auto-chunks past 10 aliases
-// (the SDK's per-request cap on GetParameters).
+// (the SDK's per-request cap on GetParameters). A value may also be a
+// parameter ARN or a `name:version` / `name:label` selector.
 const { host, port } = await ssm.getParameters({
     host: '/myapp/host',
     port: '/myapp/port',
@@ -311,6 +427,15 @@ const { host, port } = await ssm.getParameters({
 // Recursive defaults to true.
 const params = await ssm.getParametersByPath('/myapp/');
 const shallow = await ssm.getParametersByPath('/myapp/', { recursive: false });
+```
+
+`getParameter` throws when the parameter does not exist, but `getParameters` returns `undefined` for a missing one, so a typo'd path only surfaces later as an undefined value. Pass `required: true` to make `getParameters` fail fast instead. Every chunk is still sent, then a single `BatchOperationError` is thrown (see "Batch semantics") naming every missing parameter: `failed[].id` is the path, `failed[].code` is `ParameterNotFound` and `failed[].message` names the alias. `results` is empty, since there is nothing useful in the SDK output of a failed lookup.
+
+```ts
+const { host, port } = await ssm.getParameters(
+    { host: '/myapp/host', port: '/myapp/port' },
+    { required: true }
+);
 ```
 
 All read operations enable `WithDecryption` automatically — there's no opt-out. Callers needing plaintext should use `SSMClient` directly.
@@ -363,6 +488,8 @@ await sqs.sendMessage({ QueueUrl, MessageBody: huge });
 await sqs.sendMessage({ QueueUrl, MessageBody: huge }, { truncate: false }); // per-call override
 ```
 
+With truncation on, a `MessageBody` above 1 MiB (the SQS maximum) is cut at a UTF-8 codepoint boundary and a warning is logged. A queue can be configured with a lower `MaximumMessageSize`, but the wrapper does not know a queue's setting, so lowering it does not lower this cut-off. Message attributes count toward the SQS limit as well and are never truncated, so a body cut to 1 MiB that also carries attributes can still be rejected. Truncating a structured body such as JSON can leave it invalid, so only enable it where the consumer tolerates that.
+
 ## SNS
 
 ```ts
@@ -372,15 +499,59 @@ const sns = new SNSService();
 
 await sns.publish({ TopicArn, Message: 'hello' });
 
-// publishBatch auto-chunks PublishBatchRequestEntries to the SNS-enforced 10-entry limit.
+// publishBatch auto-chunks PublishBatchRequestEntries to the SNS-enforced 10-entry limit
+// and throws a BatchOperationError if SNS rejects any entry — see "Batch semantics".
 await sns.publishBatch({ TopicArn, PublishBatchRequestEntries: bigEntryList });
 
-// Opt-in truncation — same shape as SQS. Truncates Message (256 KB byte-safe)
-// and Subject (100 chars codepoint-safe) when enabled.
+// Opt-in truncation — same shape as SQS. Truncates Message (256 KiB byte-safe)
+// and Subject (99 chars codepoint-safe) when enabled.
 const truncSns = new SNSService({ truncate: true });
 await truncSns.publish({ TopicArn, Message: huge, Subject: long });
 await truncSns.publish({ TopicArn, Message: huge }, { truncate: false });
 ```
+
+With truncation on, a `Message` above 256 KiB is cut at a UTF-8 codepoint boundary and a `Subject` above 99 characters is cut to 99 (SNS requires fewer than 100), each with a warning. 256 KiB is the default `MaximumMessageSize` of a topic. A topic can be raised to 1 MiB, but the wrapper does not know a topic's setting, so raising it does not raise this cut-off. Message attributes count toward the topic limit as well and are never truncated, so a message cut to 256 KiB that also carries attributes can still be rejected. Truncating a structured `Message` such as JSON can leave it invalid, so only enable it where the subscribers tolerate that.
+
+## SES
+
+Wraps the SES v2 API (`@aws-sdk/client-sesv2`), not the legacy v1 API. Inputs and outputs are the SDK's own types, and no defaults are baked in: `FromEmailAddress`, `ConfigurationSetName` and the rest come from you on every call. Template, identity and suppression-list management is not wrapped — use the SDK client directly or infrastructure as code.
+
+```ts
+import { SESService } from '@aligent/aws-wrappers';
+
+const ses = new SESService();
+
+// Simple, Raw or Template content — pass whichever `Content` shape SES accepts.
+const { MessageId } = await ses.sendEmail({
+    FromEmailAddress: 'orders@example.com',
+    Destination: { ToAddresses: [customerEmail] },
+    Content: {
+        Template: {
+            TemplateName: 'order-confirmation',
+            TemplateData: JSON.stringify({ orderNumber }),
+        },
+    },
+});
+
+// sendBulkEmail auto-chunks BulkEmailEntries to the SES-enforced 50-entry limit and
+// throws a BatchOperationError if SES rejects any entry — see "Batch semantics".
+await ses.sendBulkEmail({
+    FromEmailAddress: 'orders@example.com',
+    DefaultContent: { Template: { TemplateName: 'order-confirmation', TemplateData: '{}' } },
+    BulkEmailEntries: customers.map(({ email, data }) => ({
+        Destination: { ToAddresses: [email] },
+        ReplacementEmailContent: {
+            ReplacementTemplate: { ReplacementTemplateData: JSON.stringify(data) },
+        },
+    })),
+});
+```
+
+- SES answers HTTP 200 for a bulk send even when individual entries fail, so `sendBulkEmail` checks every entry's `Status` after all chunks are sent. Anything other than `SUCCESS` (including an entry SES returned no result for) ends up in `BatchOperationError.failed`, with `id` set to the entry's index in `BulkEmailEntries`, `code` set to the SES status and `message` set to the SES error text. `error.results` holds each chunk's output, so you can retry just the failed indexes.
+- Sending is not idempotent: retrying the whole `sendBulkEmail` call after a `BatchOperationError` re-sends the entries that already succeeded.
+- `sendEmail` is a pure pass-through. SDK exceptions such as `MessageRejected` or `SendingPausedException` propagate unchanged, and so do request-level failures from `sendBulkEmail`.
+- At INFO the log line shows only routing metadata (`FromEmailAddressIdentityArn`, `ConfigurationSetName`, tags, `EndpointId`, `TenantName`), the template name, and a recipient or entry count. Sender, recipient and reply-to addresses, subjects, bodies and template data are omitted.
+- There is no `truncate` option: a silently truncated email is worse than the SDK rejecting an oversized one.
 
 ## API Gateway
 

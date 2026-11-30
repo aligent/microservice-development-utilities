@@ -11,13 +11,24 @@ import {
     SNSClient,
 } from '@aws-sdk/client-sns';
 import xray from 'aws-xray-sdk-core';
+import { throwIfAnyFailed } from '../util/batch-operation-error.js';
 import { chunk } from '../util/chunk.js';
-import { filterFieldsForLogLevel, shouldLogFullInput } from '../util/redact.js';
+import { redactInput } from '../util/redact.js';
 import { truncateCodepoints, truncateUtf8 } from '../util/truncate.js';
 
 const PUBLISH_BATCH_LIMIT = 10;
+
+/**
+ * The default `MaximumMessageSize` of an SNS topic. Topics can be raised to
+ * 1 MiB, but the wrapper does not know a topic's setting, so it cuts at the
+ * size every topic accepts. Message attributes count toward the topic limit
+ * too and are not truncated, so a message at this size plus attributes can
+ * still be rejected.
+ */
 const SNS_MESSAGE_MAX_BYTES = 256 * 1024;
-const SNS_SUBJECT_MAX_CHARS = 100;
+
+/** SNS requires a subject of *less than* 100 characters, so 99 is the maximum. */
+const SNS_SUBJECT_MAX_CHARS = 99;
 
 /**
  * Fields safe to log at INFO level for `publish`. Omits `Message`, `Subject`,
@@ -51,11 +62,14 @@ export class SNSService {
      * which picks up `POWERTOOLS_SERVICE_NAME` from the environment.
      * @param opts.client - Optional pre-configured `SNSClient`. When supplied,
      * the wrapper does not apply X-Ray instrumentation.
-     * @param opts.truncate - When `true`, oversized `Message` / `Subject` are
-     * truncated (byte-safe / codepoint-safe) before sending instead of failing
-     * at the SDK. Defaults to `false` — the SDK throws on oversize, which is
-     * usually the right failure mode. Each `publish` call can override via
-     * its own `truncate` option.
+     * @param opts.truncate - When `true`, an oversized `Message` (above 256 KiB,
+     * the default topic limit — raising a topic's `MaximumMessageSize` does not
+     * raise this cut-off) or `Subject` (above 99 characters) is truncated
+     * (byte-safe / codepoint-safe) before sending instead of failing at the
+     * SDK. Truncating a structured `Message` such as JSON can leave it invalid.
+     * Defaults to `false` — the SDK throws on oversize, which is usually the
+     * right failure mode. Each `publish` call can override via its own
+     * `truncate` option.
      */
     constructor(opts?: { logger?: LoggerInterface; client?: SNSClient; truncate?: boolean }) {
         this.client = opts?.client ?? xray.captureAWSv3Client(new SNSClient());
@@ -78,7 +92,7 @@ export class SNSService {
         const shouldTruncate = opts?.truncate ?? this.truncate;
         const effective = shouldTruncate ? this.applyTruncation(input) : input;
         this.logger.info('Publishing SNS message', {
-            input: filterFieldsForLogLevel(this.logger, effective, PUBLISH_SAFE_FIELDS),
+            input: redactInput(this.logger, effective, PUBLISH_SAFE_FIELDS),
         });
         return this.client.send(new PublishCommand(effective));
     }
@@ -121,16 +135,22 @@ export class SNSService {
      * PublishBatch at 10 entries per request, so this method auto-chunks
      * the caller's `PublishBatchRequestEntries` and sends one request per
      * chunk, returning the array of outputs.
+     *
+     * Every chunk is sent before the outcome is judged. If SNS rejected any
+     * entry, a {@link BatchOperationError} is then thrown carrying the
+     * per-chunk results and the failed entries. Request-level SDK exceptions
+     * (throttling, access denied) propagate unchanged and immediately, so
+     * earlier chunks may already have been published.
+     *
      * @param input - PublishBatchCommandInput including TopicArn and entries.
      */
     async publishBatch(input: PublishBatchCommandInput): Promise<PublishBatchCommandOutput[]> {
         const entries: PublishBatchRequestEntry[] = input.PublishBatchRequestEntries ?? [];
-        // Inline verbosity check rather than `filterFieldsForLogLevel` because the
-        // safe log shape includes the computed `entryCount`, which isn't a key
-        // on `PublishBatchCommandInput`.
-        const logFullInput = shouldLogFullInput(this.logger);
         this.logger.info('Publishing SNS message batch', {
-            input: logFullInput ? input : { TopicArn: input.TopicArn, entryCount: entries.length },
+            input: redactInput(this.logger, input, ({ TopicArn }) => ({
+                TopicArn,
+                entryCount: entries.length,
+            })),
         });
         const results: PublishBatchCommandOutput[] = [];
         for (const batch of chunk(entries, PUBLISH_BATCH_LIMIT)) {
@@ -143,6 +163,6 @@ export class SNSService {
                 )
             );
         }
-        return results;
+        return throwIfAnyFailed(this.logger, 'SNS publishBatch', results);
     }
 }

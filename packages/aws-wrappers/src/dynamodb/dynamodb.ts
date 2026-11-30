@@ -30,12 +30,63 @@ import {
     UpdateCommandOutput,
 } from '@aws-sdk/lib-dynamodb';
 import xray from 'aws-xray-sdk-core';
-import { filterFieldsForLogLevel, shouldLogFullInput } from '../util/redact.js';
+import { BatchFailedEntry, throwBatchFailure } from '../util/batch-operation-error.js';
+import { redactInput } from '../util/redact.js';
 
 const BATCH_WRITE_MAX_ATTEMPTS = 5;
 const BATCH_WRITE_BASE_DELAY_MS = 200;
 const BATCH_GET_MAX_ATTEMPTS = 5;
 const BATCH_GET_BASE_DELAY_MS = 200;
+
+/**
+ * Safe log shape for the batch methods. `RequestItems` is keyed by table name
+ * with the payload (`Keys`, `Item`) nested inside each value, so it can't be
+ * an allowlisted field and is reduced to the table names instead.
+ */
+function summariseTables(input: BatchGetCommandInput | BatchWriteCommandInput): {
+    tables: string[];
+} {
+    return { tables: Object.keys(input.RequestItems ?? {}) };
+}
+
+interface PendingTable {
+    table: string;
+    count: number;
+}
+
+/**
+ * The tables that still have unprocessed keys or writes. Tables whose list is
+ * empty are dropped, so an empty result means there is nothing left to retry.
+ */
+function pendingCounts<TUnprocessed>(
+    unprocessed: Record<string, TUnprocessed>,
+    countOf: (entry: TUnprocessed) => number | undefined
+): PendingTable[] {
+    return Object.entries(unprocessed)
+        .map(([table, entry]) => ({ table, count: countOf(entry) ?? 0 }))
+        .filter(({ count }) => count > 0);
+}
+
+/**
+ * One failed entry per request still unprocessed after the final attempt. The
+ * `id` is the table name plus the position within that table's unprocessed
+ * list — deliberately not the key or item, which is caller data and must not
+ * reach the error message or the warning. The position indexes into the
+ * `UnprocessedKeys` / `UnprocessedItems` the error carries in `results`.
+ */
+function unprocessedEntries(
+    pending: readonly PendingTable[],
+    code: 'UnprocessedKeys' | 'UnprocessedItems',
+    attempts: number
+): BatchFailedEntry[] {
+    return pending.flatMap(({ table, count }) =>
+        Array.from({ length: count }, (_, index) => ({
+            id: `${table}[${index}]`,
+            code,
+            message: `Still unprocessed after ${attempts} attempts`,
+        }))
+    );
+}
 
 /**
  * Fields safe to log at INFO. Omits `Key` (may carry customer IDs / tenant IDs).
@@ -185,11 +236,7 @@ export class DynamoDBService {
         R extends Record<string, unknown> = Record<string, unknown>,
     >(input: WithTypedKey<GetCommandInput, K>): Promise<R | undefined> {
         this.logger.info('Getting DynamoDB item', {
-            input: filterFieldsForLogLevel(
-                this.logger,
-                input as GetCommandInput,
-                GET_ITEM_SAFE_FIELDS
-            ),
+            input: redactInput(this.logger, input as GetCommandInput, GET_ITEM_SAFE_FIELDS),
         });
         const response = await this.client.send(new GetCommand(input as GetCommandInput));
         return response.Item as R | undefined;
@@ -204,11 +251,7 @@ export class DynamoDBService {
         input: Omit<PutCommandInput, 'Item'> & { Item: T }
     ): Promise<PutCommandOutput> {
         this.logger.info('Putting DynamoDB item', {
-            input: filterFieldsForLogLevel(
-                this.logger,
-                input as PutCommandInput,
-                PUT_ITEM_SAFE_FIELDS
-            ),
+            input: redactInput(this.logger, input as PutCommandInput, PUT_ITEM_SAFE_FIELDS),
         });
         return this.client.send(new PutCommand(input as PutCommandInput));
     }
@@ -230,11 +273,7 @@ export class DynamoDBService {
         input: WithTypedKey<UpdateCommandInput, K>
     ): Promise<Omit<UpdateCommandOutput, 'Attributes'> & { Attributes?: R }> {
         this.logger.info('Updating DynamoDB item', {
-            input: filterFieldsForLogLevel(
-                this.logger,
-                input as UpdateCommandInput,
-                UPDATE_ITEM_SAFE_FIELDS
-            ),
+            input: redactInput(this.logger, input as UpdateCommandInput, UPDATE_ITEM_SAFE_FIELDS),
         });
         const response = await this.client.send(new UpdateCommand(input as UpdateCommandInput));
         return response as Omit<UpdateCommandOutput, 'Attributes'> & { Attributes?: R };
@@ -253,11 +292,7 @@ export class DynamoDBService {
         input: WithTypedKey<DeleteCommandInput, K>
     ): Promise<Omit<DeleteCommandOutput, 'Attributes'> & { Attributes?: R }> {
         this.logger.info('Deleting DynamoDB item', {
-            input: filterFieldsForLogLevel(
-                this.logger,
-                input as DeleteCommandInput,
-                DELETE_ITEM_SAFE_FIELDS
-            ),
+            input: redactInput(this.logger, input as DeleteCommandInput, DELETE_ITEM_SAFE_FIELDS),
         });
         const response = await this.client.send(new DeleteCommand(input as DeleteCommandInput));
         return response as Omit<DeleteCommandOutput, 'Attributes'> & { Attributes?: R };
@@ -273,7 +308,7 @@ export class DynamoDBService {
         input: QueryCommandInput
     ): Promise<Omit<QueryCommandOutput, 'Items'> & { Items?: T[] }> {
         this.logger.info('Querying DynamoDB', {
-            input: filterFieldsForLogLevel(this.logger, input, QUERY_SAFE_FIELDS),
+            input: redactInput(this.logger, input, QUERY_SAFE_FIELDS),
         });
         const response = await this.client.send(new QueryCommand(input));
         return response as Omit<QueryCommandOutput, 'Items'> & { Items?: T[] };
@@ -302,7 +337,7 @@ export class DynamoDBService {
         input: ScanCommandInput
     ): Promise<Omit<ScanCommandOutput, 'Items'> & { Items?: T[] }> {
         this.logger.info('Scanning DynamoDB', {
-            input: filterFieldsForLogLevel(this.logger, input, SCAN_SAFE_FIELDS),
+            input: redactInput(this.logger, input, SCAN_SAFE_FIELDS),
         });
         const response = await this.client.send(new ScanCommand(input));
         return response as Omit<ScanCommandOutput, 'Items'> & { Items?: T[] };
@@ -311,74 +346,113 @@ export class DynamoDBService {
     /**
      * Batch-get items from one or more DynamoDB tables, retrying
      * `UnprocessedKeys` with jittered exponential backoff. Up to 5 attempts
-     * (200ms base delay). Throws when keys remain unprocessed after the final
-     * attempt. `Responses` are merged across attempts, keyed by table name.
+     * (200ms base delay). `Responses` are merged across attempts, keyed by
+     * table name.
      *
      * Note: this method is intentionally **not** generic. `BatchGet`'s
      * `Responses` field is a multi-table `Record<string, item[]>` whose item
      * shapes can differ per table — no single `T` can soundly describe it.
      * Callers should narrow the result type at the call site.
+     *
+     * @throws {@link BatchOperationError} when keys remain unprocessed after
+     * the final attempt. `results` holds one output: the merged `Responses`
+     * retrieved so far, plus the still-pending `UnprocessedKeys` to retry.
+     * `failed` has one entry per pending key with `code: 'UnprocessedKeys'`
+     * and an `id` of `<table>[<index>]`, the key's position in
+     * `results[0].UnprocessedKeys[<table>].Keys`. The `failed` list never
+     * carries key values; `results` does, as it is data the caller requested,
+     * so don't log the error object itself (see {@link BatchOperationError}).
+     * Request-level SDK exceptions propagate unchanged.
      */
     async batchGet(input: BatchGetCommandInput): Promise<BatchGetCommandOutput> {
-        // Inline verbosity check rather than `filterFieldsForLogLevel` because
-        // `RequestItems` is a `Record<tableName, KeysAndAttributes>` — the
-        // payload (`Keys[]`) lives inside the value, not as a top-level key
-        // the helper could pick or drop.
-        const logFullInput = shouldLogFullInput(this.logger);
         this.logger.info('Batch getting DynamoDB items', {
-            input: logFullInput ? input : { tables: Object.keys(input.RequestItems ?? {}) },
+            input: redactInput(this.logger, input, summariseTables),
         });
 
-        let current = input;
         const mergedResponses: Record<string, Array<Record<string, unknown>>> = {};
-        for (let attempt = 0; attempt < BATCH_GET_MAX_ATTEMPTS; attempt++) {
-            const response = await this.client.send(new BatchGetCommand(current));
+        const attempt = async (request: BatchGetCommandInput) => {
+            const response = await this.client.send(new BatchGetCommand(request));
             for (const [table, items] of Object.entries(response.Responses ?? {})) {
                 mergedResponses[table] = [...(mergedResponses[table] ?? []), ...items];
             }
-            const unprocessed = response.UnprocessedKeys;
-            if (!unprocessed || Object.keys(unprocessed).length === 0) {
-                return { ...response, Responses: mergedResponses };
-            }
+            const unprocessed = response.UnprocessedKeys ?? {};
+            return {
+                output: { ...response, Responses: mergedResponses },
+                unprocessed,
+                pending: pendingCounts(unprocessed, ({ Keys }) => Keys?.length),
+            };
+        };
+
+        let current = input;
+        for (let attemptNumber = 1; attemptNumber < BATCH_GET_MAX_ATTEMPTS; attemptNumber++) {
+            const { output, unprocessed, pending } = await attempt(current);
+            if (pending.length === 0) return output;
             this.logger.warn('Retrying unprocessed DynamoDB items', {
-                attempt: attempt + 1,
-                tables: Object.keys(unprocessed),
+                attempt: attemptNumber,
+                tables: pending.map(({ table }) => table),
             });
-            if (attempt < BATCH_GET_MAX_ATTEMPTS - 1)
-                await sleep(backoffDelay(attempt, BATCH_GET_BASE_DELAY_MS));
+            await sleep(backoffDelay(attemptNumber - 1, BATCH_GET_BASE_DELAY_MS));
             current = { ...input, RequestItems: unprocessed };
         }
-        throw new Error(`batchGet failed after ${BATCH_GET_MAX_ATTEMPTS} attempts`);
+
+        const { output, pending } = await attempt(current);
+        if (pending.length === 0) return output;
+        return throwBatchFailure(
+            this.logger,
+            'DynamoDB batchGet',
+            [output],
+            unprocessedEntries(pending, 'UnprocessedKeys', BATCH_GET_MAX_ATTEMPTS)
+        );
     }
 
     /**
      * Batch-write items to DynamoDB, retrying `UnprocessedItems` with jittered
-     * exponential backoff. Up to 5 attempts (200ms base delay). Throws when
-     * items remain unprocessed after the final attempt.
+     * exponential backoff. Up to 5 attempts (200ms base delay).
+     *
+     * @throws {@link BatchOperationError} when items remain unprocessed after
+     * the final attempt. `results` holds one output: the last response, whose
+     * `UnprocessedItems` are the writes still to retry. `failed` has one entry
+     * per pending write with `code: 'UnprocessedItems'` and an `id` of
+     * `<table>[<index>]`, the write's position in
+     * `results[0].UnprocessedItems[<table>]`. The `failed` list never carries
+     * item data; `results` does, as it is data the caller supplied, so don't
+     * log the error object itself (see {@link BatchOperationError}).
+     * Request-level SDK exceptions propagate unchanged.
      */
     async batchWrite(input: BatchWriteCommandInput): Promise<BatchWriteCommandOutput> {
-        // Inline verbosity check rather than `filterFieldsForLogLevel` because
-        // `RequestItems` is a `Record<tableName, WriteRequest[]>` — the
-        // payload (`PutRequest.Item` / `DeleteRequest.Key`) lives inside the
-        // value, not as a top-level key the helper could pick or drop.
-        const logFullInput = shouldLogFullInput(this.logger);
         this.logger.info('Batch writing DynamoDB items', {
-            input: logFullInput ? input : { tables: Object.keys(input.RequestItems ?? {}) },
+            input: redactInput(this.logger, input, summariseTables),
         });
+        const attempt = async (request: BatchWriteCommandInput) => {
+            const response = await this.client.send(new BatchWriteCommand(request));
+            const unprocessed = response.UnprocessedItems ?? {};
+            return {
+                response,
+                unprocessed,
+                pending: pendingCounts(unprocessed, writes => writes.length),
+            };
+        };
+
         let current = input;
-        for (let attempt = 0; attempt < BATCH_WRITE_MAX_ATTEMPTS; attempt++) {
-            const response = await this.client.send(new BatchWriteCommand(current));
-            const unprocessed = response.UnprocessedItems;
-            if (!unprocessed || Object.keys(unprocessed).length === 0) return response;
+        for (let attemptNumber = 1; attemptNumber < BATCH_WRITE_MAX_ATTEMPTS; attemptNumber++) {
+            const { response, unprocessed, pending } = await attempt(current);
+            if (pending.length === 0) return response;
             this.logger.warn('Retrying unprocessed DynamoDB items', {
-                attempt: attempt + 1,
-                tables: Object.keys(unprocessed),
+                attempt: attemptNumber,
+                tables: pending.map(({ table }) => table),
             });
-            if (attempt < BATCH_WRITE_MAX_ATTEMPTS - 1)
-                await sleep(backoffDelay(attempt, BATCH_WRITE_BASE_DELAY_MS));
+            await sleep(backoffDelay(attemptNumber - 1, BATCH_WRITE_BASE_DELAY_MS));
             current = { ...input, RequestItems: unprocessed };
         }
-        throw new Error(`batchWrite failed after ${BATCH_WRITE_MAX_ATTEMPTS} attempts`);
+
+        const { response, pending } = await attempt(current);
+        if (pending.length === 0) return response;
+        return throwBatchFailure(
+            this.logger,
+            'DynamoDB batchWrite',
+            [response],
+            unprocessedEntries(pending, 'UnprocessedItems', BATCH_WRITE_MAX_ATTEMPTS)
+        );
     }
 
     /**
@@ -411,7 +485,7 @@ export class DynamoDBService {
         input: QueryCommandInput
     ): AsyncGenerator<T> {
         this.logger.info('Paginating DynamoDB query', {
-            input: filterFieldsForLogLevel(this.logger, input, QUERY_SAFE_FIELDS),
+            input: redactInput(this.logger, input, QUERY_SAFE_FIELDS),
         });
         const paginator = paginateQuery({ client: this.client }, input);
         for await (const page of paginator) {
@@ -433,7 +507,7 @@ export class DynamoDBService {
         input: ScanCommandInput
     ): AsyncGenerator<T> {
         this.logger.info('Paginating DynamoDB scan', {
-            input: filterFieldsForLogLevel(this.logger, input, SCAN_SAFE_FIELDS),
+            input: redactInput(this.logger, input, SCAN_SAFE_FIELDS),
         });
         const paginator = paginateScan({ client: this.client }, input);
         for await (const page of paginator) {

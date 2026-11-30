@@ -1,7 +1,6 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
 import {
-    BatchResultErrorEntry,
     DeleteMessageBatchCommand,
     DeleteMessageBatchCommandInput,
     DeleteMessageBatchCommandOutput,
@@ -22,17 +21,19 @@ import {
     SQSClient,
 } from '@aws-sdk/client-sqs';
 import xray from 'aws-xray-sdk-core';
-import {
-    BatchFailedEntry,
-    BatchOperationError,
-    distinctCodes,
-} from '../util/batch-operation-error.js';
+import { throwIfAnyFailed } from '../util/batch-operation-error.js';
 import { chunk } from '../util/chunk.js';
-import { filterFieldsForLogLevel, shouldLogFullInput } from '../util/redact.js';
+import { redactInput } from '../util/redact.js';
 import { truncateUtf8 } from '../util/truncate.js';
 
 const SQS_BATCH_LIMIT = 10;
-const SQS_MESSAGE_BODY_MAX_BYTES = 256 * 1024;
+
+/**
+ * The SQS maximum message size. A queue's own `MaximumMessageSize` may be set
+ * lower, and the wrapper cannot see it, so a queue configured below this still
+ * rejects a body truncated to it.
+ */
+const SQS_MESSAGE_BODY_MAX_BYTES = 1024 * 1024;
 
 /**
  * Fields safe to log at INFO level for `sendMessage`. Omits `MessageBody` and
@@ -44,6 +45,17 @@ const SEND_MESSAGE_SAFE_FIELDS: ReadonlyArray<keyof SendMessageCommandInput> = [
     'MessageGroupId',
     'MessageDeduplicationId',
 ];
+
+/**
+ * Safe log shape for the batch methods. The entries carry message bodies and
+ * receipt handles, so they are reduced to a count.
+ */
+function summariseEntries(input: SendMessageBatchCommandInput | DeleteMessageBatchCommandInput): {
+    QueueUrl: string | undefined;
+    entryCount: number;
+} {
+    return { QueueUrl: input.QueueUrl, entryCount: input.Entries?.length ?? 0 };
+}
 
 /**
  * Wrapper around the AWS SQS client providing structured Powertools logging
@@ -63,9 +75,13 @@ export class SQSService {
      * which picks up `POWERTOOLS_SERVICE_NAME` from the environment.
      * @param opts.client - Optional pre-configured `SQSClient`. When supplied,
      * the wrapper does not apply X-Ray instrumentation.
-     * @param opts.truncate - When `true`, oversized `MessageBody` is truncated
-     * (byte-safe) before sending instead of failing at the SDK. Defaults to
-     * `false`. Each `sendMessage` call can override via its own `truncate`
+     * @param opts.truncate - When `true`, a `MessageBody` above 1 MiB is
+     * truncated (byte-safe) before sending instead of failing at the SDK. This
+     * is the SQS maximum; a queue configured with a lower `MaximumMessageSize`
+     * is not known to the wrapper. Message attributes count toward the limit
+     * too and are not truncated.
+     * Truncating a structured body such as JSON can leave it invalid. Defaults
+     * to `false`. Each `sendMessage` call can override via its own `truncate`
      * option.
      */
     constructor(opts?: { logger?: LoggerInterface; client?: SQSClient; truncate?: boolean }) {
@@ -87,7 +103,7 @@ export class SQSService {
         const shouldTruncate = opts?.truncate ?? this.truncate;
         const effective = shouldTruncate ? this.applyTruncation(input) : input;
         this.logger.info('Sending SQS message', {
-            input: filterFieldsForLogLevel(this.logger, effective, SEND_MESSAGE_SAFE_FIELDS),
+            input: redactInput(this.logger, effective, SEND_MESSAGE_SAFE_FIELDS),
         });
         return this.client.send(new SendMessageCommand(effective));
     }
@@ -138,32 +154,6 @@ export class SQSService {
     }
 
     /**
-     * SQS reports rejected entries under `Failed` on an otherwise successful
-     * response, so a resolved chunk does not mean every entry was accepted.
-     * Only id, code and message are copied out — never the entry itself — so
-     * neither the error nor the warning can leak a payload.
-     */
-    private throwIfAnyFailed<T extends { Failed: BatchResultErrorEntry[] | undefined }>(
-        operation: string,
-        results: T[]
-    ): T[] {
-        const failed: BatchFailedEntry[] = results.flatMap(result =>
-            (result.Failed ?? []).map(({ Id, Code, Message }) => ({
-                id: Id,
-                code: Code,
-                message: Message,
-            }))
-        );
-        if (failed.length === 0) return results;
-
-        this.logger.warn(`${operation} had rejected entries`, {
-            failedCount: failed.length,
-            codes: distinctCodes(failed),
-        });
-        throw new BatchOperationError(results, failed);
-    }
-
-    /**
      * Send a batch of messages to an SQS queue. The SQS API caps
      * SendMessageBatch at 10 entries per request, so this method auto-chunks
      * the caller's entries and sends one request per chunk.
@@ -178,12 +168,8 @@ export class SQSService {
         input: SendMessageBatchCommandInput
     ): Promise<SendMessageBatchCommandOutput[]> {
         const entries: SendMessageBatchRequestEntry[] = input.Entries ?? [];
-        // Inline verbosity check rather than `filterFieldsForLogLevel` because the
-        // safe log shape includes the computed `entryCount`, which isn't a key
-        // on `SendMessageBatchCommandInput`.
-        const logFullInput = shouldLogFullInput(this.logger);
         this.logger.info('Sending SQS message batch', {
-            input: logFullInput ? input : { QueueUrl: input.QueueUrl, entryCount: entries.length },
+            input: redactInput(this.logger, input, summariseEntries),
         });
         const results: SendMessageBatchCommandOutput[] = [];
         for (const batch of chunk(entries, SQS_BATCH_LIMIT)) {
@@ -191,7 +177,7 @@ export class SQSService {
                 await this.client.send(new SendMessageBatchCommand({ ...input, Entries: batch }))
             );
         }
-        return this.throwIfAnyFailed('SQS sendMessageBatch', results);
+        return throwIfAnyFailed(this.logger, 'SQS sendMessageBatch', results);
     }
 
     /**
@@ -210,12 +196,8 @@ export class SQSService {
         input: DeleteMessageBatchCommandInput
     ): Promise<DeleteMessageBatchCommandOutput[]> {
         const entries: DeleteMessageBatchRequestEntry[] = input.Entries ?? [];
-        // Inline verbosity check rather than `filterFieldsForLogLevel` because the
-        // safe log shape includes the computed `entryCount`, which isn't a key
-        // on `DeleteMessageBatchCommandInput`.
-        const logFullInput = shouldLogFullInput(this.logger);
         this.logger.info('Deleting SQS message batch', {
-            input: logFullInput ? input : { QueueUrl: input.QueueUrl, entryCount: entries.length },
+            input: redactInput(this.logger, input, summariseEntries),
         });
         const results: DeleteMessageBatchCommandOutput[] = [];
         for (const batch of chunk(entries, SQS_BATCH_LIMIT)) {
@@ -223,6 +205,6 @@ export class SQSService {
                 await this.client.send(new DeleteMessageBatchCommand({ ...input, Entries: batch }))
             );
         }
-        return this.throwIfAnyFailed('SQS deleteMessageBatch', results);
+        return throwIfAnyFailed(this.logger, 'SQS deleteMessageBatch', results);
     }
 }

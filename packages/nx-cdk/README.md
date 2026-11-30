@@ -33,6 +33,7 @@ After running the preset generator, review these defaults before committing:
 
 - **AWS profile** — The `pg:synth`, `pg:deploy`, `pg:diff`, and `pg:destroy` scripts in `package.json` use `--profile playground`. This assumes a profile named `playground` exists in your `~/.aws/config`. Update the profile name in the `pg:*` scripts if yours differs.
 - **`.github/CODEOWNERS`** — The generated file references Aligent's GitHub teams (`@aligent/microservices`, `@aligent/devops`). Replace these with your organisation's team handles.
+- **`libs/infra/src/config.ts`** — Add each external system's non-secret values for every stage you deploy. Any value left as `TODO` fails synth for that stage, so placeholders can't be deployed.
 
 #### What it creates
 
@@ -56,6 +57,11 @@ The preset generator scaffolds:
   - `lib/service-stacks.ts` - Service stacks definition
   - TypeScript configurations (`tsconfig.json`, `tsconfig.spec.json`)
 
+- **Shared infrastructure library** (`libs/infra/`, imported as `@libs/infra`):
+  - `src/index.ts` - `SharedInfraStack`, which creates resources shared by every service and passes them to service stacks through `SharedInfraProps`
+  - `src/config.ts` - Non-secret, per-stage configuration (plain strings instead of SSM parameters) and the `getStageConfig` helper, which fails synth if a stage is missing or a value is still `TODO`
+  - `README.md` - How to add stage config and secrets
+
 ### Service Generator
 
 The service generator creates a new CDK service within the `services/` folder of your existing CDK project. Each service is configured as a separate package with its own build configuration and testing setup.
@@ -71,10 +77,10 @@ yarn nx g service <service-name>
 
 #### Options
 
-| Option    | Type    | Required | Default | Description                                                               |
-| --------- | ------- | -------- | ------- | ------------------------------------------------------------------------- |
-| `name`    | string  | Yes      | -       | The name of the service (cannot contain 'Stack' or 'Service' in the name) |
-| `example` | boolean | No       | `false` | Generate example code with sample resources                               |
+| Option    | Type    | Required | Default | Description                                                                                                                                      |
+| --------- | ------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`    | string  | Yes      | -       | The name of the service: lowercase kebab-case starting with a letter (e.g. `user-management`, `my-2fa`), and cannot contain 'Stack' or 'Service' |
+| `example` | boolean | No       | `false` | Generate example code with sample resources                                                                                                      |
 
 #### What it creates
 
@@ -92,7 +98,7 @@ The service generator creates a new service in `services/<service-name>/` with:
   - Adds the service to the root `tsconfig.json` references for proper TypeScript project references
 
 - **Application updates**:
-  - Adds the stack to the main CDK application
+  - Adds the stack to the main CDK application. If `application/lib/service-stacks.ts` does not exist the generator logs a warning and skips this step, so register the stack manually.
 
 #### Example
 
@@ -198,10 +204,14 @@ yarn nx g remove-service <service-name>
 
 #### Options
 
-| Option        | Type    | Required | Default | Description                                     |
-| ------------- | ------- | -------- | ------- | ----------------------------------------------- |
-| `name`        | string  | Yes      | -       | The name of the service to remove               |
-| `forceRemove` | boolean | No       | `false` | Skip dependency check when removing the project |
+| Option        | Type    | Required | Default | Description                                                           |
+| ------------- | ------- | -------- | ------- | --------------------------------------------------------------------- |
+| `name`        | string  | Yes      | -       | The name of the service to remove (lowercase alphanumeric and dashes) |
+| `forceRemove` | boolean | No       | `false` | Skip dependency check when removing the project                       |
+
+#### Dependency check
+
+Before removing anything, the generator refuses to continue if another project (for example another service importing this one) depends on the service, and names those projects in the error. The main `application` is not counted, because the generator removes its references to the service itself. Pass `--forceRemove` only when you know the remaining dependents are safe to break or you will fix them by hand.
 
 #### What it does
 
@@ -210,10 +220,11 @@ The remove generator performs the following cleanup:
 - **Application updates**:
   - Removes the service's import declaration from `application/lib/service-stacks.ts`
   - Removes the stack instantiation from the `ApplicationStage` constructor
+  - Removes the service from `application/package.json` `bundleDependencies`
+  - This step is best-effort: if `application/lib/service-stacks.ts` does not exist, or has no `ApplicationStage` class, the generator logs a warning and carries on, so remove the stack registration by hand. Any import it can still find is removed either way.
 
 - **Root updates**:
   - Removes the service from the root `tsconfig.json` references
-  - Removes the service from the root `package.json` workspaces (if present)
 
 - **Service files**:
   - Deletes the entire `services/<service-name>/` directory
@@ -248,6 +259,12 @@ my-cdk-app/
 │   ├── cdk.json
 │   ├── cdk.context.json
 │   └── package.json
+├── libs/
+│   └── infra/
+│       ├── src/
+│       │   ├── config.ts
+│       │   └── index.ts
+│       └── package.json
 ├── services/
 │   ├── user-management/
 │   │   ├── src/

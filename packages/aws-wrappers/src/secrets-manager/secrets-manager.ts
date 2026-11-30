@@ -17,7 +17,8 @@ import {
     UpdateSecretCommandOutput,
 } from '@aws-sdk/client-secrets-manager';
 import xray from 'aws-xray-sdk-core';
-import { filterFieldsForLogLevel } from '../util/redact.js';
+import { parseJson } from '../util/json.js';
+import { redactInput } from '../util/redact.js';
 
 /**
  * Fields safe to log at INFO level. Omits `SecretString` and `SecretBinary` —
@@ -105,12 +106,14 @@ export class SecretsManagerService {
      * @param secretId - The ARN or friendly name of the secret.
      * @template T - Expected shape of the parsed secret.
      * @returns The parsed secret value.
-     * @throws If the secret has no `SecretString` or the value is not valid JSON.
+     * @throws If the secret has no `SecretString`, or the value is not valid
+     * JSON. The latter error names the secret and never includes any of its
+     * value, unlike the native `SyntaxError`.
      */
     async getJsonSecret<T>(secretId: string): Promise<T> {
         this.logger.info('Fetching JSON secret', { input: { secretId } });
         const secretString = await this.fetchSecretString(secretId);
-        return JSON.parse(secretString) as T;
+        return parseJson<T>(secretString, `Secret '${secretId}'`);
     }
 
     /**
@@ -122,7 +125,7 @@ export class SecretsManagerService {
      */
     async createSecret(input: CreateSecretCommandInput): Promise<CreateSecretCommandOutput> {
         this.logger.info('Creating secret', {
-            input: filterFieldsForLogLevel(this.logger, input, CREATE_SECRET_SAFE_FIELDS),
+            input: redactInput(this.logger, input, CREATE_SECRET_SAFE_FIELDS),
         });
         return this.client.send(new CreateSecretCommand(input));
     }
@@ -136,7 +139,7 @@ export class SecretsManagerService {
      */
     async updateSecret(input: UpdateSecretCommandInput): Promise<UpdateSecretCommandOutput> {
         this.logger.info('Updating secret', {
-            input: filterFieldsForLogLevel(this.logger, input, UPDATE_SECRET_SAFE_FIELDS),
+            input: redactInput(this.logger, input, UPDATE_SECRET_SAFE_FIELDS),
         });
         return this.client.send(new UpdateSecretCommand(input));
     }
@@ -149,7 +152,7 @@ export class SecretsManagerService {
      */
     async putSecretValue(input: PutSecretValueCommandInput): Promise<PutSecretValueCommandOutput> {
         this.logger.info('Putting secret value', {
-            input: filterFieldsForLogLevel(this.logger, input, PUT_SECRET_VALUE_SAFE_FIELDS),
+            input: redactInput(this.logger, input, PUT_SECRET_VALUE_SAFE_FIELDS),
         });
         return this.client.send(new PutSecretValueCommand(input));
     }
@@ -162,7 +165,7 @@ export class SecretsManagerService {
      */
     async deleteSecret(input: DeleteSecretCommandInput): Promise<DeleteSecretCommandOutput> {
         this.logger.info('Deleting secret', {
-            input: filterFieldsForLogLevel(this.logger, input, DELETE_SECRET_SAFE_FIELDS),
+            input: redactInput(this.logger, input, DELETE_SECRET_SAFE_FIELDS),
         });
         return this.client.send(new DeleteSecretCommand(input));
     }

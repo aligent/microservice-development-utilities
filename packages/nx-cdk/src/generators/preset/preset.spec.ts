@@ -1,5 +1,6 @@
-import { Tree, readNxJson } from '@nx/devkit';
+import { Tree, readNxJson, visitNotIgnoredFiles } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
+import { execFileSync } from 'node:child_process';
 
 import { presetGenerator } from './preset';
 import { PresetGeneratorSchema } from './schema';
@@ -23,8 +24,13 @@ describe('preset generator', () => {
 
         const infraIndex = tree.read('libs/infra/src/index.ts', 'utf-8');
         expect(infraIndex).toBeDefined();
-        expect(infraIndex).toContain('paramExample');
+        expect(infraIndex).toContain('exampleBaseUrl');
         expect(infraIndex).toContain('secretExample');
+        expect(infraIndex).toContain('getStageConfig(EXAMPLE_CONFIGURATIONS');
+
+        const infraConfig = tree.read('libs/infra/src/config.ts', 'utf-8');
+        expect(infraConfig).toContain('EXAMPLE_CONFIGURATIONS');
+        expect(infraConfig).toContain('export function getStageConfig');
     });
 
     it('should generate without example code when example is false', async () => {
@@ -32,9 +38,28 @@ describe('preset generator', () => {
 
         const infraIndex = tree.read('libs/infra/src/index.ts', 'utf-8');
         expect(infraIndex).toBeDefined();
-        expect(infraIndex).not.toContain('paramExample');
+        expect(infraIndex).not.toContain('exampleBaseUrl');
         expect(infraIndex).not.toContain('secretExample');
+
+        const infraConfig = tree.read('libs/infra/src/config.ts', 'utf-8');
+        expect(infraConfig).toContain('export function getStageConfig');
+        expect(infraConfig).not.toContain('EXAMPLE_CONFIGURATIONS');
     });
+
+    it.each([true, false])(
+        'should not use SSM parameters in generated files when example is %s',
+        async example => {
+            await presetGenerator(tree, { ...options, example });
+
+            const filesUsingSsm: string[] = [];
+            visitNotIgnoredFiles(tree, '.', path => {
+                if (tree.read(path, 'utf-8')?.includes('aws-ssm')) {
+                    filesUsingSsm.push(path);
+                }
+            });
+            expect(filesUsingSsm).toEqual([]);
+        }
+    );
 
     it('should not contain inline Lambda bundling code in vite base config', async () => {
         await presetGenerator(tree, options);
@@ -52,5 +77,72 @@ describe('preset generator', () => {
         const packageJson = tree.read('package.json', 'utf-8');
         expect(packageJson).toBeDefined();
         expect(packageJson).toContain('@aligent/vite-plugin-handler');
+    });
+
+    describe('generated CDK application', () => {
+        it('should pass the stage name to MicroserviceChecks', async () => {
+            await presetGenerator(tree, options);
+
+            const main = tree.read('application/bin/main.ts', 'utf-8');
+            expect(main).toContain('new MicroserviceChecks({ stageName })');
+        });
+
+        it('should import type-only symbols with the type modifier', async () => {
+            await presetGenerator(tree, options);
+
+            const main = tree.read('application/bin/main.ts', 'utf-8');
+            expect(main).toContain('type AspectOptions');
+            expect(main).toContain('type IAspect');
+        });
+
+        it('should not initialise a variable that every switch branch reassigns', async () => {
+            await presetGenerator(tree, options);
+
+            const main = tree.read('application/bin/main.ts', 'utf-8');
+            expect(main).toContain("let duration: 'SHORT' | 'MEDIUM' | 'LONG';");
+        });
+
+        it('should omit the stage account when CDK_DEFAULT_ACCOUNT is unset', async () => {
+            await presetGenerator(tree, options);
+
+            const stacks = tree.read('application/lib/service-stacks.ts', 'utf-8');
+            expect(stacks).toContain('...(process.env.CDK_DEFAULT_ACCOUNT && {');
+        });
+    });
+
+    describe('generated pre-commit hook', () => {
+        function evaluateCommands(hook: string) {
+            const commandsLine = hook.match(/^commands=\(.*\)$/m)?.[0];
+            if (!commandsLine) {
+                throw new Error('commands array not found in pre-commit hook');
+            }
+
+            const script = `AFFECTED_COMMAND=nx\n${commandsLine}\nprintf '%s\\n' "\${commands[@]}"`;
+            return execFileSync('bash', ['-c', script], { encoding: 'utf-8' })
+                .split('\n')
+                .filter(Boolean);
+        }
+
+        it('should separate commands with whitespace rather than commas', async () => {
+            await presetGenerator(tree, options);
+
+            const hook = tree.read('.git-hooks/pre-commit', 'utf-8') ?? '';
+
+            expect(evaluateCommands(hook)).toEqual([
+                'nx -t lint typecheck --parallel=3',
+                'nx -t test --configuration coverage',
+            ]);
+        });
+    });
+
+    it('should only list root config files in the README that were generated', async () => {
+        await presetGenerator(tree, options);
+
+        const readme = tree.read('README.md', 'utf-8') ?? '';
+        const listedFiles = readme.match(/[\w.-]+\.mjs/g) ?? [];
+        expect(listedFiles).not.toEqual([]);
+
+        const missing = listedFiles.filter(file => !tree.exists(file));
+        expect(missing).toEqual([]);
     });
 });

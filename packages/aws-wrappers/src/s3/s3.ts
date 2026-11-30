@@ -23,13 +23,35 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import xray from 'aws-xray-sdk-core';
+import {
+    BatchFailedEntry,
+    BatchOperationError,
+    throwIfAny,
+    throwIfAnyDeleteErrors,
+} from '../util/batch-operation-error.js';
 import { chunk } from '../util/chunk.js';
+import { parseJson } from '../util/json.js';
 import { collectItems } from '../util/pagination.js';
-import { filterFieldsForLogLevel, shouldLogFullInput } from '../util/redact.js';
+import { redactInput } from '../util/redact.js';
 
 const DEFAULT_PRESIGNED_URL_EXPIRES_IN_SECONDS = 3600;
 
 const DELETE_OBJECTS_BATCH_LIMIT = 1000;
+
+/**
+ * `Key` is `string | undefined` here because the SDK types a required `Key`
+ * that way even through `Required<Pick<...>>`.
+ */
+const parseJsonObject = <T>(body: string, bucket: string | undefined, key: string | undefined): T =>
+    parseJson<T>(body, `S3 object s3://${bucket}/${key}`);
+
+/**
+ * One page of an `emptyBucket` run, as carried in `BatchOperationError.results`.
+ */
+export interface EmptyBucketPageResult {
+    /** The keys of this page that S3 deleted. */
+    deletedKeys: string[];
+}
 
 /** Tight wrapper input type for `putObject`. */
 type PutObjectInput = Required<Pick<PutObjectCommandInput, 'Bucket' | 'Key' | 'Body'>>;
@@ -95,7 +117,7 @@ export class S3Service {
      */
     async putObject(input: PutObjectInput): Promise<PutObjectCommandOutput> {
         this.logger.info('Putting S3 object', {
-            input: filterFieldsForLogLevel(this.logger, input, PUT_OBJECT_SAFE_FIELDS),
+            input: redactInput(this.logger, input, PUT_OBJECT_SAFE_FIELDS),
         });
         return this.client.send(new PutObjectCommand(input));
     }
@@ -111,7 +133,7 @@ export class S3Service {
      */
     async putJsonObject<T>(input: PutJsonObjectInput<T>): Promise<PutObjectCommandOutput> {
         this.logger.info('Putting S3 JSON object', {
-            input: filterFieldsForLogLevel(this.logger, input, PUT_JSON_OBJECT_SAFE_FIELDS),
+            input: redactInput(this.logger, input, PUT_JSON_OBJECT_SAFE_FIELDS),
         });
         return this.client.send(
             new PutObjectCommand({
@@ -150,7 +172,9 @@ export class S3Service {
      * Get an object from S3 and parse it as JSON.
      * @template T - Expected type of the parsed value.
      * @returns The parsed value, or `undefined` if the response has no body.
-     * @throws If the body is non-empty and not valid JSON.
+     * @throws If the body is non-empty and not valid JSON. The error names the
+     * object and never includes any of its content, unlike the native
+     * `SyntaxError`.
      */
     async getJsonObject<T>(
         input: Required<Pick<GetObjectCommandInput, 'Bucket' | 'Key'>>
@@ -158,7 +182,7 @@ export class S3Service {
         this.logger.info('Getting S3 JSON object', { input });
         const response = await this.client.send(new GetObjectCommand(input));
         const body = await response.Body?.transformToString();
-        return body ? (JSON.parse(body) as T) : undefined;
+        return body ? parseJsonObject<T>(body, input.Bucket, input.Key) : undefined;
     }
 
     /**
@@ -199,6 +223,9 @@ export class S3Service {
      * List and JSON-parse every object under a bucket and optional prefix.
      * Auto-paginated. Objects without a body are skipped.
      * @template T - Expected type of each parsed object.
+     * @throws If any object is not valid JSON. The error names that object's
+     * key and never includes any of its content, unlike the native
+     * `SyntaxError`; objects after it are not fetched.
      */
     async getAllObjects<T>(bucket: string, prefix?: string): Promise<T[]> {
         this.logger.info('Getting all S3 objects', { input: { bucket, prefix } });
@@ -214,7 +241,7 @@ export class S3Service {
                     new GetObjectCommand({ Bucket: bucket, Key: object.Key })
                 );
                 const body = await response.Body?.transformToString();
-                if (body) bodies.push(JSON.parse(body) as T);
+                if (body) bodies.push(parseJsonObject<T>(body, bucket, object.Key));
             }
         }
         return bodies;
@@ -273,14 +300,19 @@ export class S3Service {
      * Delete multiple objects from S3, auto-chunking the request into batches
      * of 1000 keys (the S3-enforced DeleteObjects limit). Returns one output
      * per chunk.
+     *
+     * Every chunk is sent before the outcome is judged. If S3 reported a
+     * per-key delete error, a {@link BatchOperationError} is then thrown
+     * carrying the per-chunk results and the failed keys. Request-level SDK
+     * exceptions (throttling, access denied) propagate unchanged and
+     * immediately, so earlier chunks may already have been deleted.
      */
     async deleteObjects(bucket: string, keys: string[]): Promise<DeleteObjectsCommandOutput[]> {
-        // Inline verbosity check rather than `filterFieldsForLogLevel` because the
-        // safe log shape includes the computed `keyCount`, which isn't a key
-        // on any SDK input type.
-        const logFullInput = shouldLogFullInput(this.logger);
         this.logger.info('Deleting S3 objects', {
-            input: logFullInput ? { bucket, keys } : { bucket, keyCount: keys.length },
+            input: redactInput(this.logger, { bucket, keys }, input => ({
+                bucket: input.bucket,
+                keyCount: input.keys.length,
+            })),
         });
         const results: DeleteObjectsCommandOutput[] = [];
         for (const batch of chunk(keys, DELETE_OBJECTS_BATCH_LIMIT)) {
@@ -293,14 +325,21 @@ export class S3Service {
                 )
             );
         }
-        return results;
+        return throwIfAnyDeleteErrors(this.logger, 'S3 deleteObjects', results);
     }
 
     /**
      * Delete every object in an **unversioned** bucket. Streams the listing
-     * page-by-page and delegates each page's deletion to `deleteObjects`, so
-     * peak memory stays bounded by one page (~1000 keys) regardless of bucket
-     * size.
+     * page-by-page and delegates each page's deletion to `deleteObjects`, so no
+     * more than one page (~1000 keys) of SDK responses is held at a time. The
+     * only thing that grows with the bucket is the list of deleted keys this
+     * method returns.
+     *
+     * A page with per-key delete errors does not stop the run: every page is
+     * attempted, then one {@link BatchOperationError} is thrown carrying every
+     * failed key in `failed` and, per page, the keys that were deleted in
+     * `results`. Request-level SDK exceptions propagate unchanged and
+     * immediately, so earlier pages may already have been deleted.
      *
      * **Versioned buckets are out of scope.** This paginates `ListObjectsV2`,
      * which reports only current object versions — never noncurrent versions or
@@ -311,18 +350,39 @@ export class S3Service {
      * versioned bucket requires `ListObjectVersions` and per-version deletes;
      * use `S3Client` directly for that.
      *
-     * @returns The keys this call issued deletes for.
+     * @returns The keys that were deleted.
+     * @throws {BatchOperationError} If S3 could not delete one or more keys.
      */
     async emptyBucket(bucket: string): Promise<string[]> {
         this.logger.info('Emptying S3 bucket', { input: { bucket } });
         const paginator = paginateListObjectsV2({ client: this.client }, { Bucket: bucket });
-        const deletedKeys: string[] = [];
+        const pages: EmptyBucketPageResult[] = [];
+        const failed: BatchFailedEntry[] = [];
         for await (const page of paginator) {
             const keys: string[] = (page.Contents ?? []).flatMap(o => (o.Key ? [o.Key] : []));
             if (keys.length === 0) continue;
-            await this.deleteObjects(bucket, keys);
-            deletedKeys.push(...keys);
+            const outcome = await this.deletePage(bucket, keys);
+            pages.push({ deletedKeys: outcome.deletedKeys });
+            failed.push(...outcome.failed);
         }
-        return deletedKeys;
+        throwIfAny(this.logger, 'S3 emptyBucket', pages, failed);
+        return pages.flatMap(page => page.deletedKeys);
+    }
+
+    private async deletePage(
+        bucket: string,
+        keys: string[]
+    ): Promise<{ deletedKeys: string[]; failed: BatchFailedEntry[] }> {
+        try {
+            await this.deleteObjects(bucket, keys);
+            return { deletedKeys: keys, failed: [] };
+        } catch (error) {
+            if (!(error instanceof BatchOperationError)) throw error;
+            const failedKeys = new Set(error.failed.map(entry => entry.id));
+            return {
+                deletedKeys: keys.filter(key => !failedKeys.has(key)),
+                failed: error.failed,
+            };
+        }
     }
 }
