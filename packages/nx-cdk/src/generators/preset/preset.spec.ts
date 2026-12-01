@@ -1,5 +1,6 @@
 import { Tree, readNxJson, visitNotIgnoredFiles } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
+import { isUsingTsSolutionSetup } from '@nx/js/internal';
 import { execFileSync } from 'node:child_process';
 
 import { presetGenerator } from './preset';
@@ -10,13 +11,32 @@ describe('preset generator', () => {
     const options: PresetGeneratorSchema = { name: 'test', nodeVersion: '24.11.0', example: true };
 
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        // create-nx-workspace runs presets under NX_SKIP_FORMAT and formats the
+        // installed workspace afterwards with its own prettier config. Mirror
+        // that here, otherwise Nx 24 formats on prettier's defaults (the
+        // preset's prettier.config.mjs only exists in the virtual tree).
+        vi.stubEnv('NX_SKIP_FORMAT', 'true');
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
     });
 
     it('should run successfully', async () => {
         await presetGenerator(tree, options);
         const config = readNxJson(tree);
         expect(config).toBeDefined();
+    });
+
+    it('should scaffold a workspace Nx recognises as a TS solution setup', async () => {
+        // From Nx 24, @nx/js/typescript skips the inferred `typecheck` target
+        // for projects whose build type-checks unless the workspace is a TS
+        // solution setup, which it detects from a root tsconfig.json extending
+        // ./tsconfig.base.json with `composite` set. Use Nx's own check so an
+        // Nx upgrade that changes the rules fails here.
+        await presetGenerator(tree, options);
+        expect(isUsingTsSolutionSetup(tree)).toBe(true);
     });
 
     it('should generate example code when example is true', async () => {

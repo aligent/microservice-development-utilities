@@ -1,6 +1,6 @@
 import { Tree, readJson, readNxJson } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NX_JSON } from './nx-json';
 import presetGenerator from './preset';
 
@@ -8,7 +8,16 @@ describe('preset generator', () => {
     let tree: Tree;
 
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        // create-nx-workspace runs presets under NX_SKIP_FORMAT and formats the
+        // installed workspace afterwards with its own prettier config. Mirror
+        // that here, otherwise Nx 24 formats on prettier's defaults (the
+        // preset's prettier.config.mjs only exists in the virtual tree).
+        vi.stubEnv('NX_SKIP_FORMAT', 'true');
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
     });
 
     describe('package.json', () => {
@@ -37,7 +46,22 @@ describe('preset generator', () => {
 
             expect(pkg.devDependencies).toHaveProperty('@aligent/nx-appbuilder');
             expect(pkg.devDependencies['@aligent/nx-appbuilder']).toMatch(/^\d+\.\d+\.\d+/);
-            expect(pkg.devDependencies.nx).toBe('^22.4.5');
+        });
+
+        it('declares Nx at or above 24.0.7, the first release off the vulnerable minimatch', async () => {
+            await presetGenerator(tree, { name: 'acme-apps' });
+            const pkg = readJson(tree, 'package.json');
+
+            for (const name of ['nx', '@nx/eslint', '@nx/js', '@nx/vitest']) {
+                const spec = String(pkg.devDependencies[name]);
+                const [major = 0, minor = 0, patch = 0] = spec
+                    .replace(/^[\^~]/, '')
+                    .split('.')
+                    .map(Number);
+                expect(major * 1e6 + minor * 1e3 + patch, `${name}@${spec}`).toBeGreaterThanOrEqual(
+                    24_000_007
+                );
+            }
         });
 
         it('declares @aligent/ts-code-standards so the workspace tsconfig extends resolve', async () => {
@@ -100,11 +124,15 @@ describe('preset generator', () => {
             expect(config?.targetDefaults).toEqual(NX_JSON.targetDefaults);
         });
 
-        it('pins the Nx self-installer to the expected version', async () => {
+        it('pins the Nx self-installer to the same version as the workspace nx dependency', async () => {
             await presetGenerator(tree, { name: 'acme-apps' });
             const config = readNxJson(tree);
+            const pkg = readJson(tree, 'package.json');
 
-            expect(config?.installation?.version).toBe('22.4.5');
+            expect(config?.installation?.version).toMatch(/^\d+\.\d+\.\d+$/);
+            expect(String(pkg.devDependencies.nx).replace(/^[\^~]/, '')).toBe(
+                config?.installation?.version
+            );
         });
 
         it('declares the inference plugins so generated apps get lint/test for free', async () => {

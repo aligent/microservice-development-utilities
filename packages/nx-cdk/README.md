@@ -44,7 +44,8 @@ The preset generator scaffolds:
   - `prettier.config.mjs` - Prettier configuration
   - `vite.config.base.mjs` - Base Vitest configuration
   - `vitest.global.setup.mjs` - Global Vitest setup
-  - `tsconfig.json` - Root TypeScript configuration
+  - `tsconfig.json` - Root TypeScript configuration (solution file: `files: []` plus project references)
+  - `tsconfig.base.json` - Extends `@aligent/ts-code-standards` and restates `composite`/`declaration`. Nx (24+) only treats the workspace as a TypeScript solution setup — and so infers `typecheck` as `tsc --build` — when the root `tsconfig.json` extends `./tsconfig.base.json` with those options set literally; otherwise it falls back to `tsc --noEmit`, which can't build project references
   - `nx.json` - Nx workspace configuration
   - `package.json` - Project dependencies and scripts
   - `cdk-config.yml` - CDK configuration

@@ -1,5 +1,5 @@
 {
-    "extends": "@aligent/ts-code-standards/tsconfigs-extend",
+    "extends": "./tsconfig.base.json",
     "compileOnSave": false,
     "files": [],
     "references": [{"path": "./application"}, {"path": "./libs/infra"}]

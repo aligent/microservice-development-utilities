@@ -1,11 +1,15 @@
 import type { NxJsonConfiguration } from '@nx/devkit';
 
+/**
+ * Static nx.json content. `installation.version` is added by the preset from
+ * the `nx` pin in `template-package/package.json`, so a new workspace's
+ * self-installer starts on the same Nx version as the declared dependency
+ * rather than a hard-coded one. It is the range's floor, so a later install
+ * can still resolve a newer Nx locally.
+ */
 export const NX_JSON: NxJsonConfiguration & { $schema: string } = {
     $schema: './node_modules/nx/schemas/nx-schema.json',
     defaultBase: 'origin/main',
-    installation: {
-        version: '22.4.5',
-    },
     plugins: [
         { plugin: '@nx/eslint/plugin', options: {} },
         // App Builder apps drive their own multi-tsconfig type-checking via a

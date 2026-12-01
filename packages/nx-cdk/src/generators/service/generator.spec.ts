@@ -15,7 +15,7 @@ const application = {
 describe('service generator', () => {
     let tree: Tree;
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
         tree.write(
             'tsconfig.json',
             `{

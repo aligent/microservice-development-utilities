@@ -22,7 +22,7 @@ describe('app generator', () => {
     let tree: Tree;
 
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
         promptMock.mockReset();
     });
 
@@ -145,7 +145,7 @@ describe('app generator', () => {
             // `generateFiles` only writes content; the template's mode is lost.
             // A fresh tree, so the spy sees the whole run including the admin UI
             // hooks.
-            const fresh = createTreeWithEmptyWorkspace();
+            const fresh = createTreeWithEmptyWorkspace({ formatter: 'none' });
             const changePermissions = vi.spyOn(fresh, 'changePermissions');
             await generate(fresh, { name: 'my-app', hasAdminUI: true, parentMenu: 'none' });
 
@@ -706,7 +706,7 @@ describe('app generator', () => {
         it('emits an eventing block in app.commerce.config.ts when commerce-lib is on', async () => {
             // hasEvents alone does NOT pull in commerce-lib, so verify the eventing
             // block only appears when paired with a commerce flag.
-            const treeCombined = createTreeWithEmptyWorkspace();
+            const treeCombined = createTreeWithEmptyWorkspace({ formatter: 'none' });
             await generate(treeCombined, {
                 name: 'my-app',
                 hasEvents: true,
@@ -789,7 +789,7 @@ describe('app generator', () => {
             // for them without any other commerce flag must still render
             // app.commerce.config.ts and declare the dependency — otherwise the
             // TS sample fails `check-types` with a missing module.
-            const alone = createTreeWithEmptyWorkspace();
+            const alone = createTreeWithEmptyWorkspace({ formatter: 'none' });
             await generate(alone, { name: 'my-app', hasCustomInstallSteps: true });
 
             expect(alone.exists('my-app/app.commerce.config.ts')).toBe(true);
@@ -807,7 +807,7 @@ describe('app generator', () => {
         });
 
         it('does not include scripts/install in the root tsconfig when there are no steps', async () => {
-            const bare = createTreeWithEmptyWorkspace();
+            const bare = createTreeWithEmptyWorkspace({ formatter: 'none' });
             await generate(bare, { name: 'my-app', hasCommerceWebhooks: true });
             const ts = readJson(bare, 'my-app/tsconfig.json');
             expect(ts.include).not.toContain('scripts/install/*.ts');

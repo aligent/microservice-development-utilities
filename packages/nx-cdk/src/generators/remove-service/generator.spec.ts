@@ -34,7 +34,7 @@ const rootPackageJson = {
 };
 
 function setupTree() {
-    const tree = createTreeWithEmptyWorkspace();
+    const tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
     tree.write(
         'tsconfig.json',
         JSON.stringify({
