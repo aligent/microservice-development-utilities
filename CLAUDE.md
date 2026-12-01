@@ -44,6 +44,8 @@ yarn nx g @tools/generators:package
 
 ### TypeScript
 
+- **Match the surrounding style for literals.** Don't pull one value out into a named constant when its siblings are written inline (e.g. one entry in the `plugins` array of an `nx.json` config). Add one entry the same way the others are written.
+
 - **Never use the non-null assertion operator (`!`)**. Use explicit runtime checks instead so errors surface with a clear message rather than a runtime crash.
 
   ```ts

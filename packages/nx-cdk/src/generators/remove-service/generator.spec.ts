@@ -31,6 +31,7 @@ const application = {
 const rootPackageJson = {
     name: '@test/integrations',
     workspaces: ['application', 'libs/*'],
+    devDependencies: { nx: '24.1.0' },
 };
 
 function setupTree() {

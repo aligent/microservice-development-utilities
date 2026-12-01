@@ -1,4 +1,16 @@
-import { formatFiles, generateFiles, Tree, updateJson, writeJson } from '@nx/devkit';
+import {
+    addDependenciesToPackageJson,
+    formatFiles,
+    generateFiles,
+    GeneratorCallback,
+    logger,
+    readJson,
+    readNxJson,
+    Tree,
+    updateJson,
+    updateNxJson,
+    writeJson,
+} from '@nx/devkit';
 import { join } from 'path';
 import { MAIN_APPLICATION_NAME, SERVICES_FOLDER } from '../constants';
 import {
@@ -24,6 +36,59 @@ function addTsConfigReference(tree: Tree, referencePath: string) {
 
         return json;
     });
+}
+
+/**
+ * Workspaces scaffolded before the nx-cdk preset registered `@nx/vitest` have
+ * no inferred `test` target for their services (`@nx/vite` doesn't infer one).
+ * Register the plugin when it's missing, installing `@nx/vitest` at the
+ * workspace's own `nx` version because the `@nx/*` packages must match.
+ *
+ * Also defaults `test` to `passWithNoTests`, as the preset does: once `test`
+ * is inferred, services without tests yet would otherwise fail
+ * `nx affected -t test`.
+ */
+function ensureVitestPlugin(tree: Tree): GeneratorCallback | undefined {
+    const nxJson = readNxJson(tree);
+    if (nxJson === null) {
+        throw new Error('Failed to read nx.json');
+    }
+
+    const plugins = nxJson.plugins ?? [];
+    const isRegistered = plugins.some(p => (typeof p === 'string' ? p : p.plugin) === '@nx/vitest');
+    if (isRegistered) {
+        return undefined;
+    }
+
+    const targetDefaults = { ...nxJson.targetDefaults };
+    const testDefaults = targetDefaults['test'];
+    if (Array.isArray(testDefaults)) {
+        logger.warn(
+            'nx.json targetDefaults.test uses filtered entries, so it was left unchanged. Add `passWithNoTests: true` to its options so services without tests pass.'
+        );
+    } else {
+        targetDefaults['test'] = {
+            ...testDefaults,
+            options: { passWithNoTests: true, ...testDefaults?.options },
+        };
+    }
+
+    updateNxJson(tree, {
+        ...nxJson,
+        plugins: [...plugins, { plugin: '@nx/vitest', options: {} }],
+        targetDefaults,
+    });
+
+    const { dependencies, devDependencies } = readJson<{
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+    }>(tree, 'package.json');
+    const nxVersion = devDependencies?.['nx'] ?? dependencies?.['nx'];
+    if (nxVersion === undefined) {
+        throw new Error('Cannot add @nx/vitest: the root package.json has no "nx" dependency');
+    }
+
+    return addDependenciesToPackageJson(tree, {}, { '@nx/vitest': nxVersion });
 }
 
 export async function serviceGenerator(tree: Tree, options: ServiceGeneratorSchema) {
@@ -68,7 +133,11 @@ export async function serviceGenerator(tree: Tree, options: ServiceGeneratorSche
     );
     addBundleDependency(tree, options.name, MAIN_APPLICATION_NAME);
 
+    const installTask = ensureVitestPlugin(tree);
+
     await formatFiles(tree);
+
+    return installTask;
 }
 
 export default serviceGenerator;

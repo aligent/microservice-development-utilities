@@ -29,6 +29,19 @@ describe('preset generator', () => {
         expect(config).toBeDefined();
     });
 
+    it('should register @nx/vitest so services get an inferred test target', async () => {
+        // @nx/vite infers build/serve targets only.
+        await presetGenerator(tree, options);
+
+        const plugins = (readNxJson(tree)?.plugins ?? []).map(p =>
+            typeof p === 'string' ? p : p.plugin
+        );
+        expect(plugins).toContain('@nx/vitest');
+
+        const pkg = JSON.parse(tree.read('package.json', 'utf-8') ?? '{}');
+        expect(pkg.devDependencies['@nx/vitest']).toBe(pkg.devDependencies.nx);
+    });
+
     it('should scaffold a workspace Nx recognises as a TS solution setup', async () => {
         // From Nx 24, @nx/js/typescript skips the inferred `typecheck` target
         // for projects whose build type-checks unless the workspace is a TS

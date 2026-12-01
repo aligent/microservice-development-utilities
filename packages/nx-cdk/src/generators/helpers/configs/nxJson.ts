@@ -11,6 +11,7 @@ export const NX_JSON: NxJsonConfiguration = {
         { plugin: '@nx/eslint/plugin', options: {} },
         { plugin: '@nx/js/typescript', options: { build: false } },
         { plugin: '@nx/vite', options: {} },
+        { plugin: '@nx/vitest', options: {} },
     ],
     namedInputs: {
         default: ['{projectRoot}/**/*', 'sharedGlobals'],
@@ -36,6 +37,7 @@ export const NX_JSON: NxJsonConfiguration = {
             inputs: ['default', '^production'],
             outputs: ['{projectRoot}/coverage'],
             dependsOn: ['^build'], // Stack tests may require lambda handlers to be built first
+            options: { passWithNoTests: true }, // A new service has no tests yet
             configurations: { coverage: { coverage: true } },
         },
         typecheck: {

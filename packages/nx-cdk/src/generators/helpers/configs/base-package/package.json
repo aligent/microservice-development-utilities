@@ -31,6 +31,7 @@
     "@nx/eslint-plugin": "24.1.0",
     "@nx/js": "24.1.0",
     "@nx/vite": "24.1.0",
+    "@nx/vitest": "24.1.0",
     "@nx/workspace": "24.1.0",
     "@swc-node/register": "1.12.1",
     "@swc/core": "1.16.22",

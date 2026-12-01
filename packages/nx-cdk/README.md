@@ -97,6 +97,7 @@ The service generator creates a new service in `services/<service-name>/` with:
 
 - **Root updates**:
   - Adds the service to the root `tsconfig.json` references for proper TypeScript project references
+  - Registers the `@nx/vitest` plugin in `nx.json` if the workspace doesn't have it yet, adds `@nx/vitest` at the workspace's `nx` version, and defaults the `test` target to `passWithNoTests`. The plugin infers each service's `test` target from the `test` block in its `vite.config.mjs`; `@nx/vite` doesn't infer one, so workspaces scaffolded before this change had no `test` targets for their services. New workspaces get the plugin from the preset
 
 - **Application updates**:
   - Adds the stack to the main CDK application. If `application/lib/service-stacks.ts` does not exist the generator logs a warning and skips this step, so register the stack manually.
