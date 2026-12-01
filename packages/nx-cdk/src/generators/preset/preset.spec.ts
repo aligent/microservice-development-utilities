@@ -79,6 +79,13 @@ describe('preset generator', () => {
         expect(packageJson).toContain('@aligent/vite-plugin-handler');
     });
 
+    it('should include @aws-lambda-powertools/logger in generated dependencies', async () => {
+        await presetGenerator(tree, options);
+
+        const packageJson = JSON.parse(tree.read('package.json', 'utf-8') ?? '{}');
+        expect(packageJson.dependencies).toHaveProperty('@aws-lambda-powertools/logger');
+    });
+
     describe('generated CDK application', () => {
         it('should pass the stage name to MicroserviceChecks', async () => {
             await presetGenerator(tree, options);

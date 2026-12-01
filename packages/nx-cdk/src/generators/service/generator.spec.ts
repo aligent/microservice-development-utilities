@@ -155,4 +155,13 @@ describe('service generator', () => {
         const stack = tree.read('services/test/src/index.ts', 'utf-8');
         expect(stack).toContain('lambdaFunctions: [exampleLambda]');
     });
+
+    it('should log with the Powertools Logger in the example handler', async () => {
+        await serviceGenerator(tree, { name: 'test', example: true });
+
+        const handler = tree.read('services/test/src/runtime/handlers/example.ts', 'utf-8');
+        expect(handler).toContain("import { Logger } from '@aws-lambda-powertools/logger';");
+        expect(handler).toContain('new Logger()');
+        expect(handler).toContain('logger.info(');
+    });
 });

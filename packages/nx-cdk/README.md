@@ -127,7 +127,7 @@ Arguments:
   ClientContext: '{% $base64encode($string({"custom": {"stepFunctionExecutionId": $states.context.Execution.Id}})) %}'
 ```
 
-`rootStepFunctionExecutionId` defaults to `stepFunctionExecutionId`. For work that runs in a child execution (Distributed Map items, nested `StartExecution`), pass the parent's ID down in the child's input and add it to the `custom` object as `rootStepFunctionExecutionId` so the child's logs group under the top-level execution. See the `@aligent/vite-plugin-handler` README for details. The `--example` service includes a working state machine.
+`rootStepFunctionExecutionId` defaults to `stepFunctionExecutionId`. For work that runs in a child execution (Distributed Map items, nested `StartExecution`), pass the parent's ID down in the child's input and add it to the `custom` object as `rootStepFunctionExecutionId` so the child's logs group under the top-level execution. See the `@aligent/vite-plugin-handler` README for details. The `--example` service includes a working state machine and a handler that logs with a plain `new Logger()`.
 
 ##### Adding it to an existing service
 
@@ -144,7 +144,7 @@ Services generated before `@aligent/nx-cdk` 0.11.0 don't have this enabled. To a
 
    Services that still have a `rolldown.config.mjs` were generated before the switch to Vite and don't use this plugin. Move them to the `vite.config.mjs` setup first.
 
-3. **Log with Powertools.** Only lines from `Logger` in `@aws-lambda-powertools/logger` get the fields. That includes child loggers and the loggers `@aligent/aws-wrappers` creates. `console.*` output doesn't. Handler code doesn't otherwise change.
+3. **Log with Powertools.** Only lines from `Logger` in `@aws-lambda-powertools/logger` get the fields. That includes child loggers and the loggers `@aligent/aws-wrappers` creates. `console.*` output doesn't. Handler code doesn't otherwise change. Workspaces generated before 0.11.0 don't list the logger as a dependency, so add `"@aws-lambda-powertools/logger": "^2.36.0"` to the root `dependencies` if it's missing.
 
 4. **Send the ID from each Lambda Task** in the state machine definition. The Task has to use the `lambda:invoke` integration:
 

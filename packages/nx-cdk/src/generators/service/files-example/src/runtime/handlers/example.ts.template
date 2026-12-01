@@ -1,6 +1,16 @@
+import { Logger } from '@aws-lambda-powertools/logger';
 import type { Handler } from 'aws-lambda';
 
+/**
+ * Created once per execution environment so warm invocations reuse it.
+ * When the Step Function sends its execution ID, `@aligent/vite-plugin-handler` adds
+ * `stepFunctionExecutionId` and `rootStepFunctionExecutionId` to every line, so no extra setup is needed.
+ */
+const logger = new Logger();
+
 export const handler: Handler = async (event) => {
+    logger.info('Hello from <%= name %>');
+
     // TODO: Implement your handler logic here
 
     return;
