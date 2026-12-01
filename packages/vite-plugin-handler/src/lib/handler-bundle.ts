@@ -2,7 +2,6 @@ import MagicString from 'magic-string';
 import { globSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { extname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
     createLogger,
     type BuildEnvironment,
@@ -13,6 +12,13 @@ import {
     type ViteBuilder,
 } from 'vite';
 import { resolveShims, type ConditionalShim } from './shim.js';
+import {
+    appendLoggerPatch,
+    isPowertoolsLoggerModule,
+    loadVirtualEntry,
+    resolveVirtualEntryId,
+    toVirtualEntryId,
+} from './step-function-entry.js';
 
 export interface HandlerBundleOptions {
     /** Max concurrent environment builds (default: Infinity) */
@@ -34,21 +40,6 @@ export interface HandlerBundleOptions {
 }
 
 const ENV_PREFIX = 'handler';
-
-// Handler entries are routed through a virtual module that wraps the exported
-// `handler` when the `stepFunctionExecutionId` option is enabled
-const VIRTUAL_ENTRY_PREFIX = 'virtual:handler-entry:';
-const RESOLVED_VIRTUAL_ENTRY_PREFIX = `\0${VIRTUAL_ENTRY_PREFIX}`;
-
-// Extensionless so it resolves to the .ts source in tests and the emitted .js when published
-const STEP_FUNCTION_CONTEXT_MODULE = fileURLToPath(
-    new URL('./step-function-context', import.meta.url)
-);
-
-// Only the ESM build is patched — it is what the `import` condition resolves to
-const POWERTOOLS_LOGGER_MODULE =
-    /[\\/]@aws-lambda-powertools[\\/]logger[\\/]lib[\\/]esm[\\/]Logger\.js$/;
-const POWERTOOLS_LOGGER_EXPORT = 'export { Logger };';
 
 // Native .node addons (e.g. cpu-features, sharp) cannot be bundled
 const NATIVE_NODE_ADDONS = /\.node$/;
@@ -123,11 +114,8 @@ function buildHandlerEnvironments(
                 sourcemap: process.env['NODE_ENV'] !== 'production',
                 rolldownOptions: {
                     input: {
-                        // The virtual ID uses the path relative to the handlers directory:
-                        // Rolldown prints virtual IDs verbatim in the bundle, so an absolute
-                        // path would leak the build machine's directory layout
                         index: options.stepFunctionExecutionId
-                            ? `${VIRTUAL_ENTRY_PREFIX}${bundledPath}`
+                            ? toVirtualEntryId(bundledPath)
                             : handler,
                     },
                     moduleTypes: { ...options.moduleTypes },
@@ -145,22 +133,6 @@ function buildHandlerEnvironments(
     }
 
     return { environments, entries };
-}
-
-/**
- * Source for the virtual entry module: re-exports everything from the handler
- * file, replacing `handler` with a version that records the Step Functions
- * execution IDs for the duration of each invocation.
- */
-function renderVirtualEntry(handlerPath: string): string {
-    const handlerModule = JSON.stringify(handlerPath);
-    const runtimeModule = JSON.stringify(STEP_FUNCTION_CONTEXT_MODULE);
-    return [
-        `import * as __handlerModule from ${handlerModule};`,
-        `import { wrapHandler as __wrapHandler } from ${runtimeModule};`,
-        `export * from ${handlerModule};`,
-        'export const handler = __wrapHandler(__handlerModule.handler);',
-    ].join('\n');
 }
 
 /**
@@ -202,9 +174,7 @@ async function buildHandlersConcurrently(builder: ViteBuilder, concurrency: numb
  */
 export function handlerBundle(handlersPath: string, options: HandlerBundleOptions = {}): Plugin {
     const activeShims = resolveShims(options.shims);
-    // Set by the `config` hook; `load` only serves virtual entry IDs found in it,
-    // so an arbitrary `virtual:handler-entry:<path>` import cannot pull in files
-    // outside the discovered handlers (e.g. via `../` or an absolute path)
+    /** Set by the `config` hook; the allowlist `load` checks virtual entry IDs against */
     let handlerEntries: Map<string, string> | undefined;
 
     return {
@@ -245,52 +215,23 @@ export function handlerBundle(handlersPath: string, options: HandlerBundleOption
             };
         },
         resolveId(id) {
-            if (options.stepFunctionExecutionId && id.startsWith(VIRTUAL_ENTRY_PREFIX)) {
-                return `\0${id}`;
-            }
-            return null;
+            return options.stepFunctionExecutionId ? resolveVirtualEntryId(id) : null;
         },
         load(id) {
-            if (id.startsWith(RESOLVED_VIRTUAL_ENTRY_PREFIX)) {
-                if (handlerEntries === undefined) {
-                    throw new Error(
-                        `[handler-bundle] Cannot load ${id}: the handlers directory has not been resolved`
-                    );
-                }
-                const handlerPath = handlerEntries.get(
-                    id.slice(RESOLVED_VIRTUAL_ENTRY_PREFIX.length)
-                );
-                if (handlerPath === undefined) {
-                    throw new Error(
-                        `[handler-bundle] Cannot load ${id}: not a handler discovered in the handlers directory`
-                    );
-                }
-                return renderVirtualEntry(handlerPath);
-            }
-            return null;
+            return loadVirtualEntry(id, handlerEntries);
         },
         transform(code, id) {
-            if (!options.stepFunctionExecutionId || !POWERTOOLS_LOGGER_MODULE.test(id)) {
+            if (!options.stepFunctionExecutionId || !isPowertoolsLoggerModule(id)) {
                 return null;
             }
 
-            if (!code.includes(POWERTOOLS_LOGGER_EXPORT)) {
+            const patched = appendLoggerPatch(code);
+            if (patched === null) {
                 this.warn(
                     `[handler-bundle] Unrecognised Powertools Logger module, step function execution IDs will not be logged: ${id}`
                 );
-                return null;
             }
-
-            const ms = new MagicString(code);
-            ms.append(
-                [
-                    '',
-                    `import { patchPowertoolsLogger as __patchPowertoolsLogger } from ${JSON.stringify(STEP_FUNCTION_CONTEXT_MODULE)};`,
-                    '__patchPowertoolsLogger(Logger);',
-                    '',
-                ].join('\n')
-            );
-            return { code: ms.toString(), map: ms.generateMap({ hires: true }) };
+            return patched;
         },
         renderChunk(code) {
             const matched = activeShims.filter(s => s.needles.some(n => code.includes(n)));
