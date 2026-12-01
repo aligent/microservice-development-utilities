@@ -15,9 +15,12 @@ import { fileURLToPath } from 'node:url';
 const VIRTUAL_ENTRY_PREFIX = 'virtual:handler-entry:';
 const RESOLVED_VIRTUAL_ENTRY_PREFIX = `\0${VIRTUAL_ENTRY_PREFIX}`;
 
-/** Extensionless so it resolves to the .ts source in tests and the emitted .js when published */
-const STEP_FUNCTION_CONTEXT_MODULE = fileURLToPath(
-    new URL('./step-function-context', import.meta.url)
+/**
+ * Quoted import specifier for the runtime module, ready to splice into generated code.
+ * Extensionless so it resolves to the .ts source in tests and the emitted .js when published.
+ */
+const STEP_FUNCTION_CONTEXT_SPECIFIER = JSON.stringify(
+    fileURLToPath(new URL('./step-function-context', import.meta.url))
 );
 
 /** Only the ESM build is patched — it is what the `import` condition resolves to */
@@ -50,10 +53,9 @@ export function resolveVirtualEntryId(id: string): string | null {
  */
 function renderVirtualEntry(handlerPath: string): string {
     const handlerModule = JSON.stringify(handlerPath);
-    const runtimeModule = JSON.stringify(STEP_FUNCTION_CONTEXT_MODULE);
     return [
         `import * as __handlerModule from ${handlerModule};`,
-        `import { wrapHandler as __wrapHandler } from ${runtimeModule};`,
+        `import { wrapHandler as __wrapHandler } from ${STEP_FUNCTION_CONTEXT_SPECIFIER};`,
         `export * from ${handlerModule};`,
         'export const handler = __wrapHandler(__handlerModule.handler);',
     ].join('\n');
@@ -92,7 +94,10 @@ export function loadVirtualEntry(
     return renderVirtualEntry(handlerPath);
 }
 
-/** Whether `id` is the Powertools Logger module that {@link appendLoggerPatch} expects */
+/**
+ * Matches the file that defines `Logger` rather than the package entry, because the
+ * appended patch call references the class binding that is only in scope there.
+ */
 export function isPowertoolsLoggerModule(id: string): boolean {
     return POWERTOOLS_LOGGER_MODULE.test(id);
 }
@@ -112,7 +117,7 @@ export function appendLoggerPatch(code: string): { code: string; map: SourceMap 
     ms.append(
         [
             '',
-            `import { patchPowertoolsLogger as __patchPowertoolsLogger } from ${JSON.stringify(STEP_FUNCTION_CONTEXT_MODULE)};`,
+            `import { patchPowertoolsLogger as __patchPowertoolsLogger } from ${STEP_FUNCTION_CONTEXT_SPECIFIER};`,
             '__patchPowertoolsLogger(Logger);',
             '',
         ].join('\n')

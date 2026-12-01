@@ -174,7 +174,7 @@ async function buildHandlersConcurrently(builder: ViteBuilder, concurrency: numb
  */
 export function handlerBundle(handlersPath: string, options: HandlerBundleOptions = {}): Plugin {
     const activeShims = resolveShims(options.shims);
-    /** Set by the `config` hook; the allowlist `load` checks virtual entry IDs against */
+    /** Shared across hooks because `config` discovers the handlers but `load` must check virtual entry IDs against them */
     let handlerEntries: Map<string, string> | undefined;
 
     return {
