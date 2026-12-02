@@ -221,5 +221,125 @@ describe('SecretsManagerService', () => {
                 "Secret 'missing' does not contain a string value"
             );
         });
+
+        describe('with a validator', () => {
+            interface Credentials {
+                user: string;
+                password: string;
+            }
+
+            const isCredentials = (value: unknown): value is Credentials =>
+                typeof value === 'object' &&
+                value !== null &&
+                'user' in value &&
+                typeof value.user === 'string' &&
+                'password' in value &&
+                typeof value.password === 'string';
+
+            const recordingGuard = () => {
+                const seen: unknown[] = [];
+                const guard = (value: unknown): value is Credentials => {
+                    seen.push(value);
+                    return isCredentials(value);
+                };
+                return { guard, seen };
+            };
+
+            it('returns the value typed as the guarded shape when the validator accepts it', async () => {
+                secretsMock
+                    .on(GetSecretValueCommand, { SecretId: 'creds' })
+                    .resolves({ SecretString: JSON.stringify({ user: 'bob', password: 'pw' }) });
+                const service = new SecretsManagerService({ client: new SecretsManagerClient({}) });
+
+                const result = await service.getJsonSecret('creds', isCredentials);
+
+                const typed: Credentials = result;
+                expect(typed).toEqual({ user: 'bob', password: 'pw' });
+            });
+
+            it('passes the parsed value to the validator', async () => {
+                secretsMock
+                    .on(GetSecretValueCommand, { SecretId: 'creds' })
+                    .resolves({ SecretString: JSON.stringify({ user: 'bob', password: 'pw' }) });
+                const service = new SecretsManagerService({ client: new SecretsManagerClient({}) });
+                const { guard, seen } = recordingGuard();
+
+                await service.getJsonSecret('creds', guard);
+
+                expect(seen).toEqual([{ user: 'bob', password: 'pw' }]);
+            });
+
+            it('names the secret but never the secret value when the JSON is malformed', async () => {
+                secretsMock
+                    .on(GetSecretValueCommand, { SecretId: 'bad-json' })
+                    .resolves({ SecretString: '{"password": hunter2}' });
+                const service = new SecretsManagerService({ client: new SecretsManagerClient({}) });
+                const { guard, seen } = recordingGuard();
+
+                const error = await service
+                    .getJsonSecret('bad-json', guard)
+                    .catch((e: unknown) => e);
+
+                expect(error).toBeInstanceOf(Error);
+                const { message, cause } = error as Error;
+                expect(message).toContain('bad-json');
+                expect(message).not.toContain('hunter2');
+                expect(cause).toBeUndefined();
+                expect(seen).toEqual([]);
+            });
+
+            it('still throws when the secret has no SecretString', async () => {
+                secretsMock.on(GetSecretValueCommand, { SecretId: 'missing' }).resolves({});
+                const service = new SecretsManagerService({ client: new SecretsManagerClient({}) });
+
+                await expect(service.getJsonSecret('missing', isCredentials)).rejects.toThrow(
+                    "Secret 'missing' does not contain a string value"
+                );
+            });
+
+            it('propagates an error thrown by the validator', async () => {
+                secretsMock
+                    .on(GetSecretValueCommand, { SecretId: 'creds' })
+                    .resolves({ SecretString: '{}' });
+                const service = new SecretsManagerService({ client: new SecretsManagerClient({}) });
+                const guard = (_value: unknown): _value is Credentials => {
+                    throw new Error('guard blew up');
+                };
+
+                await expect(service.getJsonSecret('creds', guard)).rejects.toThrow(
+                    'guard blew up'
+                );
+            });
+
+            it('does not accept a plain boolean function in place of a type guard', () => {
+                const service = new SecretsManagerService({ client: new SecretsManagerClient({}) });
+
+                const notAGuard = (value: unknown): boolean => value !== null;
+
+                // Never invoked: the assertion is the compile-time error.
+                // @ts-expect-error a function declared to return boolean is not a type guard
+                const call = () => service.getJsonSecret('creds', notAGuard);
+
+                expect(call).toBeTypeOf('function');
+            });
+
+            it('names the secret but never its value when the validator rejects it', async () => {
+                secretsMock
+                    .on(GetSecretValueCommand, { SecretId: 'creds' })
+                    .resolves({ SecretString: JSON.stringify({ user: 'bob', password: 42 }) });
+                const service = new SecretsManagerService({ client: new SecretsManagerClient({}) });
+
+                const error = await service
+                    .getJsonSecret('creds', isCredentials)
+                    .catch((e: unknown) => e);
+
+                expect(error).toBeInstanceOf(Error);
+                const { message, cause } = error as Error;
+                expect(message).toContain('creds');
+                expect(message).toContain('failed validation');
+                expect(message).not.toContain('bob');
+                expect(cause).toBeUndefined();
+            });
+        });
     });
 });
