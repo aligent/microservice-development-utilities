@@ -6,7 +6,7 @@ import { ClientGeneratorSchema } from './schema';
 describe('client generator', () => {
     let tree: Tree;
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
     });
 
     it('should generate a client without an initial folder successfully', async () => {

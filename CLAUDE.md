@@ -37,7 +37,14 @@ yarn nx g @tools/generators:package
 
 - **Prefer `@nx/rollup` for new packages that need to be dual-published as CJS + ESM.** See `packages/aws-wrappers` for the reference setup (`rollup.config.mjs`, `project.json` with `build` + `package-dist` targets, single `tsconfig.lib.json` overriding `module: ESNext` / `moduleResolution: Bundler`). The pattern is documented in detail in `packages/aws-wrappers/CLAUDE.md` under "Build layout". Avoid hand-rolling a dual-`tsc` chain via `nx:run-commands` — it works but doesn't compose cleanly with Nx's plugin model and duplicates the tsconfig per format.
 
+### Nx generators
+
+- **Generator specs create their tree with `createTreeWithEmptyWorkspace({ formatter: 'none' })`.** From Nx 24 the fixture defaults to oxfmt (writing a `.oxfmtrc.json`), which isn't installed here, so `formatFiles` logs an error and skips. Preset specs also stub `NX_SKIP_FORMAT=true`, because `create-nx-workspace` runs presets under it and formats the installed workspace afterwards.
+- **This repo keeps a root `tsconfig.base.json`; generator scaffolds don't.** Nx only treats a workspace as a TS solution setup when the root `tsconfig.json` extends `./tsconfig.base.json` that sets `composite` literally (it doesn't follow `extends`). Without it, Nx 24+ infers `typecheck` as `tsc --noEmit` and drops it entirely for projects whose build type-checks (`@nx/js:tsc`, rollup), so this repo needs it. Don't add one to scaffolds: nx-cdk sets the `typecheck` command (`tsc --build --emitDeclarationOnly`) in its `nx.json` target defaults instead, and the nx-appbuilder preset disables `typecheck` inference and runs its own per-subtree `check-types`.
+
 ### TypeScript
+
+- **Match the surrounding style for literals.** Don't pull one value out into a named constant when its siblings are written inline (e.g. one entry in the `plugins` array of an `nx.json` config). Add one entry the same way the others are written.
 
 - **Never use the non-null assertion operator (`!`)**. Use explicit runtime checks instead so errors surface with a clear message rather than a runtime crash.
 

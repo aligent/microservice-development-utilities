@@ -1,4 +1,4 @@
-import { logger, Tree } from '@nx/devkit';
+import { logger, readJson, readNxJson, Tree, updateNxJson } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { serviceGenerator } from './generator';
 import { ServiceGeneratorSchema } from './schema';
@@ -15,7 +15,7 @@ const application = {
 describe('service generator', () => {
     let tree: Tree;
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
         tree.write(
             'tsconfig.json',
             `{
@@ -26,11 +26,17 @@ describe('service generator', () => {
             }`
         );
         tree.write('application/package.json', JSON.stringify(application));
+        tree.write(
+            'package.json',
+            JSON.stringify({ name: '@test/integrations', devDependencies: { nx: '24.1.0' } })
+        );
     });
 
     it('should run successfully', async () => {
         const options: ServiceGeneratorSchema = { name: 'test' };
-        await expect(serviceGenerator(tree, options)).resolves.not.toThrow();
+        // Awaited directly: the generator resolves to an install callback, and
+        // `resolves.not.toThrow()` would invoke it.
+        await serviceGenerator(tree, options);
     });
 
     it('should add the project reference to tsconfig.json', async () => {
@@ -133,6 +139,88 @@ describe('service generator', () => {
 
             const missing = referenced.filter(file => !tree.exists(`services/test/${file}`));
             expect(missing).toEqual([]);
+        });
+    });
+
+    describe('@nx/vitest plugin', () => {
+        function vitestPluginEntries() {
+            return (readNxJson(tree)?.plugins ?? []).filter(
+                p => (typeof p === 'string' ? p : p.plugin) === '@nx/vitest'
+            );
+        }
+
+        it('should register @nx/vitest and install it at the workspace nx version when missing', async () => {
+            const installTask = await serviceGenerator(tree, { name: 'test' });
+
+            expect(vitestPluginEntries()).toHaveLength(1);
+            const pkg = readJson(tree, 'package.json');
+            expect(pkg.devDependencies['@nx/vitest']).toBe('24.1.0');
+            expect(installTask).toBeTypeOf('function');
+        });
+
+        it('should default test to passWithNoTests when registering @nx/vitest', async () => {
+            updateNxJson(tree, {
+                ...readNxJson(tree),
+                targetDefaults: {
+                    test: { cache: true, configurations: { coverage: { coverage: true } } },
+                },
+            });
+
+            await serviceGenerator(tree, { name: 'test' });
+
+            expect(readNxJson(tree)?.targetDefaults?.['test']).toEqual({
+                cache: true,
+                configurations: { coverage: { coverage: true } },
+                options: { passWithNoTests: true },
+            });
+        });
+
+        it('should keep an existing passWithNoTests setting', async () => {
+            updateNxJson(tree, {
+                ...readNxJson(tree),
+                targetDefaults: { test: { options: { passWithNoTests: false } } },
+            });
+
+            await serviceGenerator(tree, { name: 'test' });
+
+            expect(readNxJson(tree)?.targetDefaults?.['test']).toEqual({
+                options: { passWithNoTests: false },
+            });
+        });
+
+        it('should warn and leave filtered test target defaults unchanged', async () => {
+            const filtered = [{ filter: { projects: ['@services/*'] }, cache: true }];
+            updateNxJson(tree, { ...readNxJson(tree), targetDefaults: { test: filtered } });
+            const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+            await serviceGenerator(tree, { name: 'test' });
+
+            expect(readNxJson(tree)?.targetDefaults?.['test']).toEqual(filtered);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('passWithNoTests'));
+            warn.mockRestore();
+        });
+
+        it.each([['@nx/vitest'], [{ plugin: '@nx/vitest', options: {} }]])(
+            'should leave nx.json alone when @nx/vitest is already registered as %j',
+            async plugin => {
+                updateNxJson(tree, { ...readNxJson(tree), plugins: [plugin] });
+
+                const installTask = await serviceGenerator(tree, { name: 'test' });
+
+                expect(vitestPluginEntries()).toHaveLength(1);
+                expect(
+                    readJson(tree, 'package.json').devDependencies['@nx/vitest']
+                ).toBeUndefined();
+                expect(installTask).toBeUndefined();
+            }
+        );
+
+        it('should throw when the root package.json has no nx dependency', async () => {
+            tree.write('package.json', JSON.stringify({ name: '@test/integrations' }));
+
+            await expect(serviceGenerator(tree, { name: 'test' })).rejects.toThrow(
+                'the root package.json has no "nx" dependency'
+            );
         });
     });
 });

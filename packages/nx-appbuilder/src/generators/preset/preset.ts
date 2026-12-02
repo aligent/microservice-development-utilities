@@ -49,10 +49,28 @@ export default async function presetGenerator(tree: Tree, options: PresetGenerat
 
     generateFiles(tree, path.join(__dirname, 'files'), '.', subs);
 
-    updateNxJson(tree, { ...NX_JSON });
+    updateNxJson(tree, {
+        ...NX_JSON,
+        installation: { version: getNxInstallationVersion() },
+    });
     writeJson(tree, 'package.json', buildWorkspacePackageJson(options.name, nodeVersion));
 
     await formatFiles(tree);
+}
+
+/**
+ * The Nx self-installer (`installation.version` in nx.json) needs an exact
+ * version, so strip the range operator from the workspace's `nx` pin.
+ */
+function getNxInstallationVersion(): string {
+    const range = WORKSPACE_DEV_DEPS['nx'];
+    const version = range?.replace(/^[\^~]/, '');
+    if (version === undefined || !/^\d+\.\d+\.\d+$/.test(version)) {
+        throw new Error(
+            `Expected the "nx" pin in template-package/package.json to be an exact, caret or tilde version; got "${range}"`
+        );
+    }
+    return version;
 }
 
 /**

@@ -58,10 +58,6 @@
         "typedoc": {
             "dependsOn": ["typecheck"]
         },
-        "@nx/vitest:test": {
-            "cache": true,
-            "inputs": ["default", "^production"]
-        },
         "nx-release-publish": {
             "dependsOn": ["build"],
             "inputs": ["production", "^production"],
@@ -86,5 +82,8 @@
         "releaseTag": {
             "pattern": "release/{projectName}/{version}"
         }
+    },
+    "affected": {
+        "legacy": true
     }
 }

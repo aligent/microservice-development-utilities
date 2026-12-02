@@ -44,8 +44,8 @@ The preset generator scaffolds:
   - `prettier.config.mjs` - Prettier configuration
   - `vite.config.base.mjs` - Base Vitest configuration
   - `vitest.global.setup.mjs` - Global Vitest setup
-  - `tsconfig.json` - Root TypeScript configuration
-  - `nx.json` - Nx workspace configuration
+  - `tsconfig.json` - Root TypeScript configuration (solution file: `files: []` plus project references)
+  - `nx.json` - Nx workspace configuration. Its `typecheck` target default runs `tsc --build --emitDeclarationOnly`, so each project's `tsconfig.json` (including its test files) is checked. Without it, Nx 24 infers `tsc --noEmit` against `tsconfig.lib.json`, which leaves the tests out
   - `package.json` - Project dependencies and scripts
   - `cdk-config.yml` - CDK configuration
   - `LICENSE` - Project license
@@ -96,6 +96,7 @@ The service generator creates a new service in `services/<service-name>/` with:
 
 - **Root updates**:
   - Adds the service to the root `tsconfig.json` references for proper TypeScript project references
+  - Registers the `@nx/vitest` plugin in `nx.json` if the workspace doesn't have it yet, adds `@nx/vitest` at the workspace's `nx` version, and defaults the `test` target to `passWithNoTests`. The plugin infers each service's `test` target from the `test` block in its `vite.config.mjs`; `@nx/vite` doesn't infer one, so workspaces scaffolded before this change had no `test` targets for their services. New workspaces get the plugin from the preset
 
 - **Application updates**:
   - Adds the stack to the main CDK application. If `application/lib/service-stacks.ts` does not exist the generator logs a warning and skips this step, so register the stack manually.

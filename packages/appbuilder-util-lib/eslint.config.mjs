@@ -7,7 +7,7 @@ export default [
     {
         files: ['src/global-types/**/*.d.ts'],
         rules: {
-            'import/no-extraneous-dependencies': 'off',
+            'import-x/no-extraneous-dependencies': 'off',
         },
     },
     {

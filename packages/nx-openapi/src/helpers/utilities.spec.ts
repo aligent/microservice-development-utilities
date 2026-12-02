@@ -13,7 +13,7 @@ describe('utilities', () => {
     let tree: Tree;
 
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
     });
 
     describe('getExistingProject', () => {

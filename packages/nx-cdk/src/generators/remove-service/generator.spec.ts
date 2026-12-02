@@ -31,10 +31,11 @@ const application = {
 const rootPackageJson = {
     name: '@test/integrations',
     workspaces: ['application', 'libs/*'],
+    devDependencies: { nx: '24.1.0' },
 };
 
 function setupTree() {
-    const tree = createTreeWithEmptyWorkspace();
+    const tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
     tree.write(
         'tsconfig.json',
         JSON.stringify({

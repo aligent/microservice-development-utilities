@@ -52,7 +52,7 @@ describe('writePackageJson', () => {
     let tree: Tree;
 
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
     });
 
     describe('always-on shape', () => {
@@ -144,7 +144,7 @@ describe('writePackageJson', () => {
                 'tsc --noEmit --project tsconfig.json && tsc --noEmit --project src/actions/tsconfig.json && tsc --noEmit --project tests/tsconfig.json'
             );
 
-            const treeUI = createTreeWithEmptyWorkspace();
+            const treeUI = createTreeWithEmptyWorkspace({ formatter: 'none' });
             writePackageJson(treeUI, makeOptions({ hasAdminUI: true }));
             const raw = treeUI.read('my-app/package.json', 'utf-8');
             const json = JSON.parse(raw ?? '{}');
@@ -161,7 +161,7 @@ describe('writePackageJson', () => {
                 '[ -f .env ] && npx aio-commerce-lib-app hooks postinstall || true'
             );
 
-            const treeBare = createTreeWithEmptyWorkspace();
+            const treeBare = createTreeWithEmptyWorkspace({ formatter: 'none' });
             writePackageJson(treeBare, makeOptions({ hasRestActions: true }));
             const json = JSON.parse(treeBare.read('my-app/package.json', 'utf-8') ?? '{}');
             expect(json.scripts['postinstall']).toBeUndefined();
@@ -223,7 +223,7 @@ describe('writePackageJson', () => {
                 readPackageJson(tree).dependencies['@adobe/aio-commerce-lib-webhooks']
             ).toBeDefined();
 
-            const bare = createTreeWithEmptyWorkspace();
+            const bare = createTreeWithEmptyWorkspace({ formatter: 'none' });
             writePackageJson(bare, makeOptions({ hasAdminUI: true, hasBusinessConfig: true }));
             const json = JSON.parse(bare.read('my-app/package.json', 'utf-8') ?? '{}');
             expect(json.dependencies['@adobe/aio-commerce-lib-webhooks']).toBeUndefined();
