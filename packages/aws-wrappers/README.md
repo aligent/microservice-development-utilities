@@ -240,7 +240,34 @@ const raw = await secrets.getSecret('my-secret-name');
 const config = await secrets.getJsonSecret<MySecretShape>('my-secret-name');
 ```
 
-`getSecret` throws when the response has no `SecretString` (e.g. a binary-only secret). `getJsonSecret` additionally throws if the secret value is not valid JSON; that error names the secret and deliberately carries none of its value, unlike the native `SyntaxError`, which quotes a snippet of the input. `VersionId` / `VersionStage` aren't exposed — use `SecretsManagerClient` directly if you need version pinning.
+`getSecret` throws when the response has no `SecretString` (e.g. a binary-only secret). `getJsonSecret` additionally throws if the secret value is not valid JSON; that error names the secret and deliberately carries none of its value, unlike the native `SyntaxError`, which quotes a snippet of the input.
+
+`getJsonSecret<T>(secretId)` casts the parsed value to `T` without checking it. Pass a type guard as the second argument to verify the shape at runtime. The guard receives the parsed value, and the result is typed as the guarded shape. When it returns `false` the call throws `Secret '<id>' failed validation`, which names the secret and never includes any of its value. An error thrown by the guard itself propagates unchanged, so keep the value out of its message. A guard can wrap any schema library without this package depending on it:
+
+```ts
+interface Credentials {
+    user: string;
+    password: string;
+}
+
+const isCredentials = (value: unknown): value is Credentials =>
+    typeof value === 'object' &&
+    value !== null &&
+    'user' in value &&
+    typeof value.user === 'string' &&
+    'password' in value &&
+    typeof value.password === 'string';
+
+const creds = await secrets.getJsonSecret('my-secret-name', isCredentials);
+
+// With a schema library such as zod
+const fromSchema = await secrets.getJsonSecret(
+    'my-secret-name',
+    (v): v is Credentials => credentialsSchema.safeParse(v).success
+);
+```
+
+`VersionId` / `VersionStage` aren't exposed — use `SecretsManagerClient` directly if you need version pinning.
 
 ```ts
 // Write operations. Prefer IaC (CDK / Terraform) for secret lifecycle;
