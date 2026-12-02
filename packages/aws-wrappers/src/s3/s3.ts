@@ -29,7 +29,7 @@ import {
     throwIfAny,
     throwIfAnyDeleteErrors,
 } from '../util/batch-operation-error.js';
-import { chunk } from '../util/chunk.js';
+import { assertPositiveInteger, chunk } from '../util/chunk.js';
 import { parseJson } from '../util/json.js';
 import { collectItems } from '../util/pagination.js';
 import { redactInput } from '../util/redact.js';
@@ -37,6 +37,8 @@ import { redactInput } from '../util/redact.js';
 const DEFAULT_PRESIGNED_URL_EXPIRES_IN_SECONDS = 3600;
 
 const DELETE_OBJECTS_BATCH_LIMIT = 1000;
+
+const DEFAULT_GET_ALL_OBJECTS_CONCURRENCY = 10;
 
 /**
  * `Key` is `string | undefined` here because the SDK types a required `Key`
@@ -222,29 +224,56 @@ export class S3Service {
     /**
      * List and JSON-parse every object under a bucket and optional prefix.
      * Auto-paginated. Objects without a body are skipped.
+     *
+     * Within each listed page, objects are fetched `concurrency` at a time. The
+     * result keeps listing order (page order, then key order within a page)
+     * whatever order the downloads finish in. Every parsed object is held in
+     * memory until the call returns.
      * @template T - Expected type of each parsed object.
-     * @throws If any object is not valid JSON. The error names that object's
-     * key and never includes any of its content, unlike the native
-     * `SyntaxError`; objects after it are not fetched.
+     * @param opts.concurrency - Maximum number of objects fetched at once.
+     * Must be a positive integer. Defaults to 10.
+     * @throws {RangeError} If `concurrency` is not a positive integer; thrown
+     * before any request is made.
+     * @throws If any GET fails or any object is not valid JSON. The JSON error
+     * names that object's key and never includes any of its content, unlike
+     * the native `SyntaxError`. The first failure rejects the call; objects in
+     * the same batch may already have been fetched, later ones are not.
      */
-    async getAllObjects<T>(bucket: string, prefix?: string): Promise<T[]> {
+    async getAllObjects<T>(
+        bucket: string,
+        prefix?: string,
+        opts?: { concurrency?: number }
+    ): Promise<T[]> {
         this.logger.info('Getting all S3 objects', { input: { bucket, prefix } });
+        const concurrency = opts?.concurrency ?? DEFAULT_GET_ALL_OBJECTS_CONCURRENCY;
+        assertPositiveInteger(concurrency, 'concurrency');
         const paginator = paginateListObjectsV2(
             { client: this.client },
             { Bucket: bucket, Prefix: prefix }
         );
         const bodies: T[] = [];
         for await (const page of paginator) {
-            for (const object of page.Contents ?? []) {
-                if (!object.Key) continue;
-                const response = await this.client.send(
-                    new GetObjectCommand({ Bucket: bucket, Key: object.Key })
+            const keys = (page.Contents ?? []).flatMap(object => (object.Key ? [object.Key] : []));
+            for (const group of chunk(keys, concurrency)) {
+                const parsed = await Promise.all(
+                    group.map(key => this.getParsedObject<T>(bucket, key))
                 );
-                const body = await response.Body?.transformToString();
-                if (body) bodies.push(parseJsonObject<T>(body, bucket, object.Key));
+                for (const object of parsed) {
+                    if (object !== undefined) bodies.push(object);
+                }
             }
         }
         return bodies;
+    }
+
+    /**
+     * `undefined` means the object has no body. JSON never parses to
+     * `undefined`, so a parsed `null` is a real value and is kept.
+     */
+    private async getParsedObject<T>(bucket: string, key: string): Promise<T | undefined> {
+        const response = await this.client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        const body = await response.Body?.transformToString();
+        return body ? parseJsonObject<T>(body, bucket, key) : undefined;
     }
 
     /**

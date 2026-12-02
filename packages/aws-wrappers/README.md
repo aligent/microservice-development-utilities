@@ -87,6 +87,7 @@ const { LastModified } = await s3.headObject({ Bucket: 'my-bucket', Key: 'file.t
 
 const keys = await s3.listObjects('my-bucket', 'prefix/');
 const items = await s3.getAllObjects<MyType>('my-bucket', 'prefix/');
+const fastItems = await s3.getAllObjects<MyType>('my-bucket', 'prefix/', { concurrency: 25 }); // default 10
 
 await s3.copyObject({ Bucket: 'dest', Key: 'dest-key', CopySource: 'src/src-key' });
 
@@ -109,7 +110,9 @@ await s3.deleteObjects('my-bucket', ['key1', 'key2']); // auto-chunked to 1000 k
 await s3.emptyBucket('my-bucket');                     // unversioned buckets only — see below
 ```
 
-`getJsonObject` and `getAllObjects` throw when an object body is not valid JSON. The error names the object (`s3://bucket/key`) and deliberately carries none of its content, unlike the native `SyntaxError`, which quotes a snippet of the input. `getAllObjects` stops at the first bad object.
+`getJsonObject` and `getAllObjects` throw when an object body is not valid JSON. The error names the object (`s3://bucket/key`) and deliberately carries none of its content, unlike the native `SyntaxError`, which quotes a snippet of the input. `getAllObjects` rejects on the first failure.
+
+`getAllObjects` fetches up to `concurrency` objects at a time (default 10; a positive integer, otherwise it throws a `RangeError` before making any request), one batch after another within each listed page. Results keep listing order — page order, then key order — regardless of which download finishes first, and objects with an empty body are skipped. Every parsed object is still held in memory until the call returns, so it suits prefixes that fit comfortably in memory. Higher concurrency means more simultaneous connections and open response bodies, so raise it with care in memory-constrained Lambdas.
 
 `deleteObjects` and `emptyBucket` throw a `BatchOperationError` when S3 reports that it could not delete one or more keys — see "Batch semantics". `failed[].id` is the object key.
 

@@ -145,6 +145,8 @@ Lock the redaction with `expect(loggedInput).not.toHaveProperty('<sensitive>')` 
 
 Flat-array pagination goes through `collectItems` / `collectPages` (`src/util/pagination.ts`) and chunking through `chunk` (`src/util/chunk.ts`) — don't hand-roll either loop in a service. Both are internal-only and not exported from `src/index.ts`. `S3.emptyBucket` and `S3.getAllObjects` are the deliberate exceptions to `collectItems`: they iterate the paginator directly because they act on each page as it arrives (`emptyBucket` deletes page by page so the listing stays bounded by one page — its returned key list still grows with the bucket; `getAllObjects` fetches each object body).
 
+`getAllObjects` fetches `opts.concurrency` objects at a time (default 10). It chunks each page's keys with `chunk` and awaits `Promise.all` per group, so results keep listing order. `chunk` and `getAllObjects` both validate through `assertPositiveInteger` (`src/util/chunk.ts`), which throws a `RangeError` for anything but a positive integer, `Infinity` included. `getAllObjects` checks `concurrency` up front, so a bad value fails before any SDK call rather than inside the first `chunk`.
+
 ### Opt-in payload truncation
 
 `SNS.publish` and `SQS.sendMessage` expose an opt-in truncation knob for callers who prefer data loss over SDK-level failure on oversize (e.g. notification flows where dropped detail beats a thrown error). The default is **off** — fail-fast at the SDK is the right behaviour for most code paths.
