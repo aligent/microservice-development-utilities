@@ -86,8 +86,14 @@ const body = await s3.getObjectBody({ Bucket: 'my-bucket', Key: 'file.txt' });
 const { LastModified } = await s3.headObject({ Bucket: 'my-bucket', Key: 'file.txt' });
 
 const keys = await s3.listObjects('my-bucket', 'prefix/');
-const items = await s3.getAllObjects<MyType>('my-bucket', 'prefix/');
-const fastItems = await s3.getAllObjects<MyType>('my-bucket', 'prefix/', { concurrency: 25 }); // default 10
+
+// Every object under a prefix as raw bytes — works for any content type.
+const objects = await s3.getAllObjects('my-bucket', 'prefix/'); // { key: string; body: Uint8Array }[]
+const csvText = new TextDecoder().decode(objects[0].body);
+
+// Every object under a prefix, decoded as UTF-8 and parsed as JSON.
+const items = await s3.getAllJsonObjects<MyType>('my-bucket', 'prefix/');
+const fastItems = await s3.getAllJsonObjects<MyType>('my-bucket', 'prefix/', { concurrency: 25 }); // default 10
 
 await s3.copyObject({ Bucket: 'dest', Key: 'dest-key', CopySource: 'src/src-key' });
 
@@ -110,9 +116,13 @@ await s3.deleteObjects('my-bucket', ['key1', 'key2']); // auto-chunked to 1000 k
 await s3.emptyBucket('my-bucket');                     // unversioned buckets only — see below
 ```
 
-`getJsonObject` and `getAllObjects` throw when an object body is not valid JSON. The error names the object (`s3://bucket/key`) and deliberately carries none of its content, unlike the native `SyntaxError`, which quotes a snippet of the input. `getAllObjects` rejects on the first failure.
+`getJsonObject` and `getAllJsonObjects` throw when an object body is not valid JSON. The error names the object (`s3://bucket/key`) and deliberately carries none of its content, unlike the native `SyntaxError`, which quotes a snippet of the input.
 
-`getAllObjects` fetches up to `concurrency` objects at a time (default 10; a positive integer, otherwise it throws a `RangeError` before making any request), one batch after another within each listed page. Results keep listing order — page order, then key order — regardless of which download finishes first, and objects with an empty body are skipped. Every parsed object is still held in memory until the call returns, so it suits prefixes that fit comfortably in memory. Higher concurrency means more simultaneous connections and open response bodies, so raise it with care in memory-constrained Lambdas.
+`getAllObjects` and `getAllJsonObjects` fetch up to `concurrency` objects at a time (default 10; a positive integer, otherwise they throw a `RangeError` before making any request), one batch after another within each listed page. The first failed request or invalid JSON body rejects the call. Results keep listing order — page order, then key order — regardless of which download finishes first. Higher concurrency means more simultaneous connections and open response bodies, so raise it with care in memory-constrained Lambdas.
+
+`getAllObjects` does not decode anything, so it is safe for images, archives, CSV and JSON alike. Zero-byte objects, including the `prefix/` folder-marker keys some tools create, are returned with an empty `body`; filter on `body.length` if you do not want them. A response with no body at all is treated the same way. `getAllJsonObjects` instead skips objects with an empty body, and keeps one whose body is the JSON literal `null`.
+
+Both methods hold every object in memory until the call returns, which matters most for large binaries, so use them for prefixes that fit comfortably in memory. A streaming variant is a possible follow-up.
 
 `deleteObjects` and `emptyBucket` throw a `BatchOperationError` when S3 reports that it could not delete one or more keys — see "Batch semantics". `failed[].id` is the object key.
 
@@ -664,7 +674,7 @@ it('reads the daily report from S3', async () => {
 
 ### Overriding a generic method
 
-Several methods are generic in their return type — `S3Service.getJsonObject` / `putJsonObject` / `getAllObjects`, `DynamoDBService.putItem` / `query` / `scan`, `SecretsManagerService.getJsonSecret` and `SSMService.getParameters`. An override has to satisfy the generic signature, so a plain non-generic function is rejected:
+Several methods are generic in their return type — `S3Service.getJsonObject` / `putJsonObject` / `getAllJsonObjects`, `DynamoDBService.putItem` / `query` / `scan`, `SecretsManagerService.getJsonSecret` and `SSMService.getParameters`. An override has to satisfy the generic signature, so a plain non-generic function is rejected:
 
 ```ts
 // Error: '{ total: number }' is not assignable to 'T'
