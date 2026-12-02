@@ -40,7 +40,7 @@ try {
     if (error instanceof BatchOperationError) {
         // error.results — the raw SDK output of every chunk, including what succeeded
         //                 (empty for SSM, per-page deleted keys for S3 emptyBucket,
-        //                 the single last output for DynamoDB)
+        //                 a single output aggregated over every chunk for DynamoDB)
         // error.failed  — [{ id, code, message }] for every rejected entry
         const failedIds = new Set(error.failed.map(entry => entry.id));
         await retry(entries.filter(entry => failedIds.has(entry.Id)));
@@ -52,7 +52,7 @@ try {
 
 - `failed` carries only the entry identifier, error code and message — never message bodies, attributes or any other payload. For S3 the identifier is the object key; for SSM it is the parameter path.
 - `EventBridgeService.putEvents` and `SESService.sendBulkEmail` entries have no identifier of their own, so for those methods `id` is the entry's index in the `Entries` / `BulkEmailEntries` list you passed in, as a string.
-- DynamoDB batch entries have no identifier either, and the key or item is caller data that must stay out of `failed`, so `id` is `<table>[<index>]`, the position within that table's still-unprocessed list — see the DynamoDB section.
+- DynamoDB batch entries have no identifier either, and the key or item is caller data that must stay out of `failed`, so `id` is `<table>[<index>]`, the position within that table's list as you passed it, whichever chunk it travelled in (not a position in `results`) — see the DynamoDB section.
 - The error has a stable `name` of `'BatchOperationError'`. If both the CJS and ESM builds of this package can be loaded in one process, check `error.name` instead of `instanceof`.
 - A warning is logged with the failure count and error codes, and no payload, at every log level.
 - **Don't log the error object itself.** `results` is an enumerable property, and the Powertools logger serialises every enumerable property of an error it is given, so `logger.error('…', error)` (or `{ error }`) writes `results` to the log. For the DynamoDB batch methods that holds your keys, items and the items you fetched. Log `error.name`, `error.message` and `error.failed` instead, and read `error.results` only to retry or recover.
@@ -173,9 +173,11 @@ const { Attributes } = await ddb.updateItem<MyKey, { value: number }>({
 
 await ddb.deleteItem({ TableName: 'my-table', Key: { pk: 'abc' } });
 
-// batchWrite retries UnprocessedItems with jittered exponential backoff
-// (5 attempts, 200ms base) and throws a BatchOperationError if any remain
-// after the final attempt — see below.
+// batchWrite / batchGet auto-chunk at DynamoDB's 25 writes / 100 keys per call
+// (counted across all tables), so you can pass any number. Each chunk retries
+// its unprocessed entries with jittered exponential backoff (5 attempts, 200ms
+// base); if any remain after every chunk has been tried, a BatchOperationError
+// is thrown — see below.
 await ddb.batchWrite({
     RequestItems: {
         'my-table': [{ PutRequest: { Item: { pk: 'abc' } } }],
@@ -211,9 +213,9 @@ for await (const item of ddb.paginateItems<{ pk: string }>({
 
 `Limit` on `paginateItems` / `paginateScan` is applied by DynamoDB per request, and both methods walk every page until `LastEvaluatedKey` is exhausted. Passing `Limit: 10` therefore yields *every* matching item in pages of 10, not the first 10. Because both return an `AsyncGenerator`, `break` calls its `return()`, which unwinds the pagination and issues no further requests — that is how you bound the number of items. `Limit` is still the right knob for tuning per-request consumed capacity and page memory; it just doesn't stop the walk.
 
-`batchGet` is **not** generic — its `Responses` field is a multi-table record whose item shapes can differ per table, so no single generic can soundly describe it. Callers should narrow the result type at the call site. Like `batchWrite`, it retries non-empty `UnprocessedKeys` with jittered exponential backoff (5 attempts, 200ms base), merging `Responses` across attempts.
+`batchGet` is **not** generic — its `Responses` field is a multi-table record whose item shapes can differ per table, so no single generic can soundly describe it. Callers should narrow the result type at the call site. Both methods split your entries into chunks of at most 25 writes (`batchWrite`) or 100 keys (`batchGet`), counted across all tables, and send them one chunk at a time. Each chunk retries its non-empty `UnprocessedItems` / `UnprocessedKeys` with jittered exponential backoff (5 attempts, 200ms base). `batchGet` sends each table's options (`ProjectionExpression`, `ConsistentRead`, …) with every chunk containing that table, and returns one output with `Responses` merged per table across attempts and chunks. `batchWrite` returns one output with `ConsumedCapacity` and `ItemCollectionMetrics` gathered across chunks. Input that fits one chunk behaves exactly as before; empty input sends nothing and returns an empty output.
 
-When items or keys are still unprocessed after the final attempt, `batchGet` and `batchWrite` throw a `BatchOperationError` (see "Batch semantics") rather than a plain `Error`, so a caller that caught `Error` and matched the old `batchGet failed after 5 attempts` message must match on the error `name` instead. Nothing is lost: `error.results` holds one output, and its `UnprocessedKeys` / `UnprocessedItems` are exactly what is left to retry. For `batchGet` that output also carries the `Responses` merged across every attempt, so the items already retrieved are still available:
+When items or keys are still unprocessed after a chunk's final attempt, the remaining chunks are still sent, and then `batchGet` and `batchWrite` throw one `BatchOperationError` (see "Batch semantics") rather than a plain `Error`, so a caller that caught `Error` and matched the old `batchGet failed after 5 attempts` message must match on the error `name` instead. Nothing is lost: `error.results` holds one output aggregated over every chunk, and its `UnprocessedKeys` / `UnprocessedItems` are exactly what is left to retry across all of them. For `batchGet` that output also carries the `Responses` merged across every attempt and chunk, so the items already retrieved are still available:
 
 ```ts
 try {
@@ -227,7 +229,7 @@ try {
 }
 ```
 
-`failed` has one entry per pending key or item, with `code` `UnprocessedKeys` or `UnprocessedItems`. Because the key or item is your data and must stay out of the error message and logs, `failed[].id` is `<table>[<index>]`, the position within `results[0].UnprocessedKeys[table].Keys` (or `results[0].UnprocessedItems[table]`). `results` does carry that data, as it is what you asked for or sent, so don't log `results` or the error object itself: the Powertools logger serialises an error's enumerable properties, `results` included (see [Batch semantics](#batch-semantics)).
+`failed` has one entry per pending key or item, with `code` `UnprocessedKeys` or `UnprocessedItems`. Because the key or item is your data and must stay out of the error message and logs, `failed[].id` is `<table>[<index>]`, the position of the key or write within that table's list as you passed it, whichever chunk it travelled in. Use it to find the failed entries in your own input. **Do not use it to index into `results`**: `results[0].UnprocessedKeys[table].Keys` and `results[0].UnprocessedItems[table]` hold only the entries still pending, so their positions differ from the ids whenever anything else was processed. Those pending entries are in your order and ready to pass back as `RequestItems`, so retry from `results` and use the ids to find which of your inputs failed. In the rare case that DynamoDB reports an entry that matches nothing you sent, it is still retried and counted, and its id is `<table>[?]`; it is present in `results`. `results` does carry that data, as it is what you asked for or sent, so don't log `results` or the error object itself: the Powertools logger serialises an error's enumerable properties, `results` included (see [Batch semantics](#batch-semantics)).
 
 ## Secrets Manager
 
