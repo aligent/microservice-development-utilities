@@ -264,6 +264,16 @@ const executions = await sfn.listExecutions({
     statusFilter: 'RUNNING',
 });
 
+// Cheap overlap guard — a single request, no pagination.
+const isRunning = await sfn.hasRunningExecution('arn:aws:states:us-east-1:0:stateMachine:my-sfn');
+
+// Inside the state machine, exclude your own execution so it doesn't count
+// itself. Pass the ARN in from the state machine (`$$.Execution.Id`).
+const isAnotherRunning = await sfn.hasRunningExecution(
+    'arn:aws:states:us-east-1:0:stateMachine:my-sfn',
+    { excluding: event.executionArn }
+);
+
 const { executionArn } = await sfn.startExecution({
     stateMachineArn: 'arn:aws:states:us-east-1:0:stateMachine:my-sfn',
     input: JSON.stringify({ foo: 'bar' }),

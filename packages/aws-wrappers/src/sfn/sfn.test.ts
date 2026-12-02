@@ -1,6 +1,7 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import {
     DescribeExecutionCommand,
+    ExecutionListItem,
     ListExecutionsCommand,
     SFNClient,
     StartExecutionCommand,
@@ -12,6 +13,14 @@ import { StepFunctionsService } from './sfn';
 
 const sfnMock = mockClient(SFNClient);
 const stateMachineArn = 'arn:aws:states:us-east-1:0:stateMachine:test';
+
+const runningExecution = (executionArn: string): ExecutionListItem => ({
+    executionArn,
+    stateMachineArn,
+    name: executionArn,
+    status: 'RUNNING',
+    startDate: new Date(),
+});
 
 describe('StepFunctionsService', () => {
     afterEach(() => {
@@ -63,6 +72,107 @@ describe('StepFunctionsService', () => {
             const service = new StepFunctionsService({ client: new SFNClient({}) });
 
             await expect(service.listExecutions({ stateMachineArn })).resolves.toEqual([]);
+        });
+    });
+
+    describe('hasRunningExecution', () => {
+        it('returns false when no executions are running', async () => {
+            sfnMock.on(ListExecutionsCommand).resolves({ executions: [] });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await expect(service.hasRunningExecution(stateMachineArn)).resolves.toBe(false);
+        });
+
+        it('returns true when an execution is running', async () => {
+            sfnMock.on(ListExecutionsCommand).resolves({ executions: [runningExecution('arn-1')] });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await expect(service.hasRunningExecution(stateMachineArn)).resolves.toBe(true);
+        });
+
+        it('asks only for a single RUNNING execution by default', async () => {
+            sfnMock.on(ListExecutionsCommand).resolves({ executions: [] });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await service.hasRunningExecution(stateMachineArn);
+
+            expect(sfnMock.commandCalls(ListExecutionsCommand)[0]?.args[0].input).toEqual({
+                stateMachineArn,
+                statusFilter: 'RUNNING',
+                maxResults: 1,
+            });
+        });
+
+        it('asks for two executions when one is excluded', async () => {
+            sfnMock.on(ListExecutionsCommand).resolves({ executions: [] });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await service.hasRunningExecution(stateMachineArn, { excluding: 'arn-self' });
+
+            expect(sfnMock.commandCalls(ListExecutionsCommand)[0]?.args[0].input).toEqual({
+                stateMachineArn,
+                statusFilter: 'RUNNING',
+                maxResults: 2,
+            });
+        });
+
+        it('returns false when the only running execution is the excluded one', async () => {
+            sfnMock
+                .on(ListExecutionsCommand)
+                .resolves({ executions: [runningExecution('arn-self')] });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await expect(
+                service.hasRunningExecution(stateMachineArn, { excluding: 'arn-self' })
+            ).resolves.toBe(false);
+        });
+
+        it.each([
+            ['first', ['arn-self', 'arn-other']],
+            ['second', ['arn-other', 'arn-self']],
+        ])(
+            'returns true when another execution runs and the excluded one is returned %s',
+            async (_position, arns) => {
+                sfnMock
+                    .on(ListExecutionsCommand)
+                    .resolves({ executions: arns.map(runningExecution) });
+                const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+                await expect(
+                    service.hasRunningExecution(stateMachineArn, { excluding: 'arn-self' })
+                ).resolves.toBe(true);
+            }
+        );
+
+        it('makes a single request and does not follow nextToken', async () => {
+            sfnMock
+                .on(ListExecutionsCommand)
+                .resolves({ executions: [runningExecution('arn-self')], nextToken: 'more' });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await service.hasRunningExecution(stateMachineArn, { excluding: 'arn-self' });
+
+            expect(sfnMock.commandCalls(ListExecutionsCommand)).toHaveLength(1);
+        });
+
+        it('propagates SDK errors', async () => {
+            sfnMock.on(ListExecutionsCommand).rejects(new Error('throttled'));
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await expect(service.hasRunningExecution(stateMachineArn)).rejects.toThrow('throttled');
+        });
+
+        it('logs the state machine and excluded execution once at INFO', async () => {
+            sfnMock.on(ListExecutionsCommand).resolves({ executions: [] });
+            const logger = new Logger();
+            logger.setLogLevel('INFO');
+            const infoSpy = vi.spyOn(logger, 'info');
+            const service = new StepFunctionsService({ client: new SFNClient({}), logger });
+
+            await service.hasRunningExecution(stateMachineArn, { excluding: 'arn-self' });
+
+            expect(infoSpy).toHaveBeenCalledTimes(1);
+            expect(infoSpy.mock.calls[0]?.[1]).toEqual({ stateMachineArn, excluding: 'arn-self' });
         });
     });
 
