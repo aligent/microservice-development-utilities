@@ -1,6 +1,5 @@
 import { Tree, readNxJson, visitNotIgnoredFiles } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
-import { isUsingTsSolutionSetup } from '@nx/js/internal';
 import { execFileSync } from 'node:child_process';
 
 import { presetGenerator } from './preset';
@@ -42,14 +41,16 @@ describe('preset generator', () => {
         expect(pkg.devDependencies['@nx/vitest']).toBe(pkg.devDependencies.nx);
     });
 
-    it('should scaffold a workspace Nx recognises as a TS solution setup', async () => {
-        // From Nx 24, @nx/js/typescript skips the inferred `typecheck` target
-        // for projects whose build type-checks unless the workspace is a TS
-        // solution setup, which it detects from a root tsconfig.json extending
-        // ./tsconfig.base.json with `composite` set. Use Nx's own check so an
-        // Nx upgrade that changes the rules fails here.
+    it('should type-check with tsc --build so test files are included', async () => {
+        // Outside a TS solution setup, Nx 24 infers `tsc --noEmit` against
+        // tsconfig.lib.json, which leaves out the service's tests.
         await presetGenerator(tree, options);
-        expect(isUsingTsSolutionSetup(tree)).toBe(true);
+
+        const typecheck = readNxJson(tree)?.targetDefaults?.['typecheck'];
+        expect(typecheck).toMatchObject({
+            dependsOn: ['^typecheck'],
+            options: { command: 'tsc --build --emitDeclarationOnly' },
+        });
     });
 
     it('should generate example code when example is true', async () => {

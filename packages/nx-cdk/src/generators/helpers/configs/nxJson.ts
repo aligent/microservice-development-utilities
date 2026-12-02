@@ -42,6 +42,9 @@ export const NX_JSON: NxJsonConfiguration = {
         },
         typecheck: {
             cache: true,
+            dependsOn: ['^typecheck'],
+            // Nx 24 infers `tsc --noEmit` against tsconfig.lib.json here, which skips test files
+            options: { command: 'tsc --build --emitDeclarationOnly' },
             inputs: ['default', '^production'],
             outputs: ['{projectRoot}/out-tsc'],
         },

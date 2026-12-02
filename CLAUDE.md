@@ -40,7 +40,7 @@ yarn nx g @tools/generators:package
 ### Nx generators
 
 - **Generator specs create their tree with `createTreeWithEmptyWorkspace({ formatter: 'none' })`.** From Nx 24 the fixture defaults to oxfmt (writing a `.oxfmtrc.json`), which isn't installed here, so `formatFiles` logs an error and skips. Preset specs also stub `NX_SKIP_FORMAT=true`, because `create-nx-workspace` runs presets under it and formats the installed workspace afterwards.
-- **This repo and nx-cdk-scaffolded workspaces keep a root `tsconfig.base.json`.** Nx only treats a workspace as a TS solution setup when the root `tsconfig.json` extends `./tsconfig.base.json` that sets `composite` literally (it doesn't follow `extends`). Without it, Nx 24+ infers `typecheck` as `tsc --noEmit` and drops it entirely for projects whose build type-checks (`@nx/js:tsc`, rollup). The nx-appbuilder preset deliberately has no base file: it disables `typecheck` inference and runs its own per-subtree `check-types`, so don't add one there.
+- **This repo keeps a root `tsconfig.base.json`; generator scaffolds don't.** Nx only treats a workspace as a TS solution setup when the root `tsconfig.json` extends `./tsconfig.base.json` that sets `composite` literally (it doesn't follow `extends`). Without it, Nx 24+ infers `typecheck` as `tsc --noEmit` and drops it entirely for projects whose build type-checks (`@nx/js:tsc`, rollup), so this repo needs it. Don't add one to scaffolds: nx-cdk sets the `typecheck` command (`tsc --build --emitDeclarationOnly`) in its `nx.json` target defaults instead, and the nx-appbuilder preset disables `typecheck` inference and runs its own per-subtree `check-types`.
 
 ### TypeScript
 

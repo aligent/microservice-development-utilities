@@ -45,8 +45,7 @@ The preset generator scaffolds:
   - `vite.config.base.mjs` - Base Vitest configuration
   - `vitest.global.setup.mjs` - Global Vitest setup
   - `tsconfig.json` - Root TypeScript configuration (solution file: `files: []` plus project references)
-  - `tsconfig.base.json` - Extends `@aligent/ts-code-standards` and restates `composite`/`declaration`. Nx (24+) only treats the workspace as a TypeScript solution setup — and so infers `typecheck` as `tsc --build` — when the root `tsconfig.json` extends `./tsconfig.base.json` with those options set literally; otherwise it falls back to `tsc --noEmit`, which can't build project references
-  - `nx.json` - Nx workspace configuration
+  - `nx.json` - Nx workspace configuration. Its `typecheck` target default runs `tsc --build --emitDeclarationOnly`, so each project's `tsconfig.json` (including its test files) is checked. Without it, Nx 24 infers `tsc --noEmit` against `tsconfig.lib.json`, which leaves the tests out
   - `package.json` - Project dependencies and scripts
   - `cdk-config.yml` - CDK configuration
   - `LICENSE` - Project license
