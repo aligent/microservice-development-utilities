@@ -24,7 +24,7 @@
     "@types/react-dom": "^19.3.0",
     "esbuild-loader": "^4.5.0",
     "eslint": "^10.0.0",
-    "js-yaml": "^4.1.1",
+    "js-yaml": "^5.5.0",
     "prettier": "^3.9.10",
     "ts-loader": "^9.6.2",
     "type-fest": "^5.10.0",
