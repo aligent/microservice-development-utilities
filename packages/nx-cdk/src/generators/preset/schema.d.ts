@@ -4,4 +4,5 @@ export interface PresetGeneratorSchema {
     nodeVersion: string;
     destination?: string;
     example?: boolean;
+    appConfig?: boolean;
 }

@@ -1,13 +1,23 @@
 import type { StackProps } from 'aws-cdk-lib';
 import { Stack, Stage, Tags } from 'aws-cdk-lib';
+<%_ if (appConfig) { _%>
+import { Application } from 'aws-cdk-lib/aws-appconfig';
+<%_ } _%>
 import type { Construct } from 'constructs';
 
 export interface SharedInfraProps {
     // TODO: Add shared infrastructure properties (e.g. stage config from ./config, secrets)
+<%_ if (appConfig) { _%>
+    // AppConfig (see "Runtime Configuration (AppConfig)" in the README)
+    appConfigApplicationId: string;
+<%_ } _%>
 }
 
 export class SharedInfraStack extends Stack {
     // TODO: Add readonly properties for shared resources
+<%_ if (appConfig) { _%>
+    readonly appConfigApplicationId: string;
+<%_ } _%>
 
     constructor(scope: Construct, id: string, props?: StackProps) {
         super(scope, id, props);
@@ -17,9 +27,24 @@ export class SharedInfraStack extends Stack {
         }
 
         Tags.of(this).add('SERVICE', id);
+<%_ if (appConfig) { _%>
+
+        // Do not rename this construct id, see "Do Not Rename the Application" in the README
+        const appConfigApplication = new Application(this, 'AppConfigApplication', {
+            applicationName: 'app-config',
+            description: 'Runtime configuration and feature flags shared by every service',
+        });
+        this.appConfigApplicationId = appConfigApplication.applicationId;
+<%_ } _%>
     }
 
     getProps(): SharedInfraProps {
+<%_ if (appConfig) { _%>
+        return {
+            appConfigApplicationId: this.appConfigApplicationId,
+        };
+<%_ } else { _%>
         return {};
+<%_ } _%>
     }
 }

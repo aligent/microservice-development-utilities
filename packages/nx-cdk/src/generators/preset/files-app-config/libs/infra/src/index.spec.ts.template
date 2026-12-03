@@ -1,0 +1,55 @@
+import { App, Stage } from 'aws-cdk-lib';
+import { Template } from 'aws-cdk-lib/assertions';
+import { describe, expect, it } from 'vitest';
+import { SharedInfraStack } from './index';
+
+function synthSharedInfra(stageName = 'dev') {
+    const stage = new Stage(new App(), stageName);
+    const stack = new SharedInfraStack(stage, 'shared-infra');
+
+    return { stack, template: Template.fromStack(stack) };
+}
+
+describe('SharedInfraStack', () => {
+    it('refuses to synth outside a CDK Stage', () => {
+        expect(() => new SharedInfraStack(new App(), 'shared-infra')).toThrow('CDK Stage');
+    });
+<%_ if (example) { _%>
+
+    it('refuses to synth a stage without stage config', () => {
+        expect(() => synthSharedInfra('xyz')).toThrow(
+            "Missing Example configuration for stage 'xyz'"
+        );
+    });
+
+    it('refuses to synth a stage with TODO stage config values', () => {
+        expect(() => synthSharedInfra('prd')).toThrow('still has TODO values');
+    });
+<%_ } _%>
+
+    describe('AppConfig', () => {
+        it('creates one Application', () => {
+            const { template } = synthSharedInfra();
+
+            template.resourceCountIs('AWS::AppConfig::Application', 1);
+        });
+
+        it('keeps the Application logical ID, so the Application is never replaced', () => {
+            const { template } = synthSharedInfra();
+
+            const applications = template.findResources('AWS::AppConfig::Application');
+            expect(Object.keys(applications)).toEqual(['AppConfigApplicationA7E218B0']);
+        });
+
+        it('passes the Application ID to service stacks', () => {
+            const { stack, template } = synthSharedInfra();
+            const [applicationLogicalId] = Object.keys(
+                template.findResources('AWS::AppConfig::Application')
+            );
+
+            const { appConfigApplicationId } = stack.getProps();
+
+            expect(stack.resolve(appConfigApplicationId)).toEqual({ Ref: applicationLogicalId });
+        });
+    });
+});

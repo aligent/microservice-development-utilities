@@ -80,10 +80,15 @@ describe('preset generator', () => {
         expect(infraConfig).not.toContain('EXAMPLE_CONFIGURATIONS');
     });
 
-    it.each([true, false])(
-        'should not use SSM parameters in generated files when example is %s',
-        async example => {
-            await presetGenerator(tree, { ...options, example });
+    it.each([
+        { example: true, appConfig: false },
+        { example: false, appConfig: false },
+        { example: true, appConfig: true },
+        { example: false, appConfig: true },
+    ])(
+        'should not use SSM parameters in generated files when example is $example and appConfig is $appConfig',
+        async ({ example, appConfig }) => {
+            await presetGenerator(tree, { ...options, example, appConfig });
 
             const filesUsingSsm: string[] = [];
             visitNotIgnoredFiles(tree, '.', path => {
@@ -199,6 +204,86 @@ describe('preset generator', () => {
                 'nx -t test --configuration coverage',
             ]);
         });
+    });
+
+    describe.each([true, false])('appConfig option when example is %s', example => {
+        const APP_CONFIG_FILES = ['libs/infra/src/index.spec.ts', 'libs/infra/vite.config.mjs'];
+
+        function readAllFiles(generated: Tree) {
+            const files: Record<string, string | null> = {};
+            visitNotIgnoredFiles(generated, '.', path => {
+                files[path] = generated.read(path, 'utf-8');
+            });
+            return files;
+        }
+
+        function readSharedInfraProps(infraIndex: string) {
+            const [, propsInterface = ''] =
+                infraIndex.match(/interface SharedInfraProps \{([^}]*)\}/) ?? [];
+            const [, getProps = ''] = infraIndex.match(/getProps\(\)[^{]*\{([^}]*)\}/) ?? [];
+            return { propsInterface, getProps };
+        }
+
+        it('should default to off', async () => {
+            const withDefault = createTreeWithEmptyWorkspace({ formatter: 'none' });
+            await presetGenerator(withDefault, { ...options, example });
+            await presetGenerator(tree, { ...options, example, appConfig: false });
+
+            expect(readAllFiles(withDefault)).toEqual(readAllFiles(tree));
+        });
+
+        it('should leave AppConfig out of the workspace when off', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: false });
+
+            expect(APP_CONFIG_FILES.filter(file => tree.exists(file))).toEqual([]);
+            expect(tree.read('libs/infra/src/index.ts', 'utf-8')).not.toMatch(/appconfig/i);
+            expect(tree.read('libs/infra/README.md', 'utf-8')).not.toContain('AppConfig');
+        });
+
+        it.each(['libs/infra/src/index.ts', 'libs/infra/README.md'])(
+            'should leave no stray blank lines in %s when off',
+            async file => {
+                await presetGenerator(tree, { ...options, example, appConfig: false });
+
+                expect(tree.read(file, 'utf-8')).not.toMatch(/\n\s*\n\s*\n/);
+            }
+        );
+
+        it('should generate template-assertion tests for the shared infra when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            expect(APP_CONFIG_FILES.filter(file => !tree.exists(file))).toEqual([]);
+            expect(tree.read('libs/infra/src/index.spec.ts', 'utf-8')).toContain(
+                "'AWS::AppConfig::Application'"
+            );
+        });
+
+        it('should create the Application in SharedInfraStack', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            expect(tree.read('libs/infra/src/index.ts', 'utf-8')).toContain(
+                "new Application(this, 'AppConfigApplication'"
+            );
+        });
+
+        it('should pass the Application ID to service stacks through the shared props', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            const { propsInterface, getProps } = readSharedInfraProps(
+                tree.read('libs/infra/src/index.ts', 'utf-8') ?? ''
+            );
+            expect(propsInterface).toContain('appConfigApplicationId: string');
+            expect(getProps).toContain('appConfigApplicationId:');
+        });
+
+        it.each(['Runtime Configuration (AppConfig)', 'Where Values Belong', 'Do Not Rename'])(
+            'should document "%s" in the infra README when on',
+            async heading => {
+                await presetGenerator(tree, { ...options, example, appConfig: true });
+
+                expect(tree.read('libs/infra/README.md', 'utf-8')).toContain(heading);
+            }
+        );
     });
 
     it('should only list root config files in the README that were generated', async () => {

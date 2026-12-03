@@ -10,6 +10,10 @@ This library exports a `SharedInfraStack` that manages shared infrastructure res
 
 This `SharedInfraStack` provides:
 
+<%_ if (appConfig) { _%>
+- **AppConfig Application**: The stage's AWS AppConfig Application (`appConfigApplicationId`), see [Runtime Configuration (AppConfig)](#runtime-configuration-appconfig)
+
+<%_ } _%>
 <!-- List your shared resources here. For example:
 - **eCommerce Base URL**: Set per stage in `src/config.ts` (`ECOMMERCE_CONFIGURATIONS`)
 - **eCommerce Credentials**: Managed secret for API authentication (`{applicationName}/e-commerce-credentials`)
@@ -67,6 +71,26 @@ this.eCommerceBaseUrl = baseUrl;
 `getStageConfig` fails synth if the stage has no entry, or if any value is still `TODO`. Use `TODO` for values you don't know yet - it can't be deployed by accident.
 
 Secrets (API keys, tokens, passwords) never go in `src/config.ts`. Create them as Secrets Manager secrets in `SharedInfraStack`, pass the `Secret` to services, and grant read access to the functions that need it.
+<%_ if (appConfig) { _%>
+
+### Runtime Configuration (AppConfig)
+
+`SharedInfraStack` creates one AWS AppConfig Application per stage and passes its ID to service stacks as `appConfigApplicationId`. Each stage's `SharedInfraStack` creates its own Application, named with a prefix that includes the stage name, so stages never share one. The resource prefix aspect renames the Application to `<prefix>-app-config` after construction, so pass its ID to other resources, never its name.
+
+CDK creates the Application only. Configuration profiles, versions and deployments are added in the AppConfig console or with the AWS CLI, so operators change a value without a code change or a CDK deploy.
+
+#### Where Values Belong
+
+| Kind of value | Where | Why |
+| --- | --- | --- |
+| Needs review, deploy and test ceremony (base URLs, store IDs) | `src/config.ts` | Every change is reviewed in a PR and deployed through the pipeline |
+| Changed by operators at runtime, or needs a staged rollout (feature flags, throttles, allow and block lists, log levels) | AppConfig | Changes without a code change or deploy, validated and rolled out by a deployment strategy |
+| Secrets (API keys, tokens, passwords) | Secrets Manager | AppConfig deploys a snapshot, so a rotated secret would need a new AppConfig deployment |
+
+#### Do Not Rename the Application
+
+The Application's construct id (`AppConfigApplication` in `SharedInfraStack`) is pinned. Renaming it makes CloudFormation replace the Application: service stacks import its ID as a CloudFormation export, so the deploy fails while they still use it, and the profiles and values added under the old Application do not move to the new one. `src/index.spec.ts` fails if the Application's logical ID changes.
+<%_ } _%>
 
 ## Technical Decisions
 
