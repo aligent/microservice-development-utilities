@@ -1,0 +1,16 @@
+{
+    "$schema": "http://json-schema.org/draft-04/schema#",
+    "title": "<%= name %> settings",
+    "description": "Runtime settings for the <%= name %> service. AppConfig rejects a deployment whose value fails this schema.",
+    "type": "object",
+    "properties": {
+        "maxBatchSize": {
+            "description": "Example setting: the most records to process in one batch",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+        }
+    },
+    "required": ["maxBatchSize"],
+    "additionalProperties": false
+}

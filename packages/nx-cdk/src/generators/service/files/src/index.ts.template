@@ -1,4 +1,7 @@
 import { type SharedInfraProps } from '@libs/infra';
+<%_ if (appConfig) { _%>
+import { ServiceAppConfig } from '@libs/infra/service-app-config';
+<%_ } _%>
 import { Stack, type StackProps, Stage, Tags } from 'aws-cdk-lib';
 import { type Construct } from 'constructs';
 
@@ -44,5 +47,15 @@ export class <%= stack %> extends Stack {
         }
 
         Tags.of(this).add('SERVICE', id);
+<%_ if (appConfig) { _%>
+
+        // Seeded from libs/infra/app-config/<%= name %>, see "Runtime configuration" in the README
+        const appConfig = new ServiceAppConfig(this, 'AppConfig', {
+            serviceName: <%= constant %>.NAME,
+            applicationId: props.appConfigApplicationId,
+            instantStrategyId: props.appConfigInstantStrategyId,
+        });
+        appConfig.addFreeformProfile('Settings', 'settings');
+<%_ } _%>
     }
 }

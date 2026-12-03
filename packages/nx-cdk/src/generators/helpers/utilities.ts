@@ -21,6 +21,7 @@ interface PackageJsonInput {
     projectName: string;
     version: string;
     nodeVersion: { major: string; full: string };
+    appConfig: boolean;
 }
 
 interface Service {
@@ -55,6 +56,19 @@ function readPackageJsonConfig() {
     return readJsonFile<PackageJsonConfig>(configPath);
 }
 
+/**
+ * Reads the extra devDependencies a workspace generated with `appConfig` needs, kept as a
+ * standalone package.json for the same Dependabot reason as {@link readPackageJsonConfig}.
+ */
+function readAppConfigDevDependencies(appConfig: boolean) {
+    if (!appConfig) {
+        return {};
+    }
+
+    const configPath = join(__dirname, './configs/app-config-package/package.json');
+    return readJsonFile<Pick<PackageJsonConfig, 'devDependencies'>>(configPath).devDependencies;
+}
+
 export function constructPackageJsonFile(input: PackageJsonInput) {
     const config = readPackageJsonConfig();
 
@@ -63,6 +77,7 @@ export function constructPackageJsonFile(input: PackageJsonInput) {
             '@aligent/nx-cdk': input.version,
             '@types/node': `^${input.nodeVersion.major}`,
             ...config.devDependencies,
+            ...readAppConfigDevDependencies(input.appConfig),
         }).sort()
     );
 

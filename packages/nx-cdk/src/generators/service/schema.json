@@ -20,6 +20,11 @@
             "description": "Generate example code with sample resources",
             "default": false,
             "x-prompt": "Would you like to generate example code with sample resources?"
+        },
+        "appConfig": {
+            "type": "boolean",
+            "description": "Give the service an AWS AppConfig Environment and a seeded freeform configuration profile. The preset turns this on for every service when the workspace uses AppConfig",
+            "default": false
         }
     },
     "required": ["name"]

@@ -1,0 +1,262 @@
+import {
+    AppConfigClient,
+    CreateHostedConfigurationVersionCommand,
+    DeleteHostedConfigurationVersionCommand,
+    EnvironmentState,
+    GetEnvironmentCommand,
+    ListHostedConfigurationVersionsCommand,
+    ResourceNotFoundException,
+    StartDeploymentCommand,
+} from '@aws-sdk/client-appconfig';
+import type {
+    CloudFormationCustomResourceEvent,
+    CloudFormationCustomResourceResponse,
+} from 'aws-lambda';
+
+/**
+ * Seeds one hosted AppConfig configuration profile, once. See `ServiceAppConfig`.
+ *
+ * - Create: publishes the seed as the first hosted version and starts a deployment with the
+ *   instant strategy. It does not wait for the deployment, so `cdk deploy` is not blocked.
+ * - Update: does nothing, so a code change never overwrites a value set in the console. Only a
+ *   replaced profile is seeded again, because the new profile is empty.
+ * - Delete: removes every hosted version, including ones created in the console, because
+ *   AppConfig refuses to delete a profile that still has versions.
+ *
+ * This is a Lambda-backed custom resource without the CDK provider framework, so it sends its own
+ * response to CloudFormation. Every path must send one, or the stack waits an hour.
+ */
+
+export const POLL_INTERVAL_MS = 2_000;
+// Must stay well inside the seed Lambda's timeout, or no response is sent
+export const MAX_WAIT_MS = 120_000;
+
+// AppConfig returns `ReadyForDeployment`, although the SDK's enum says `READY_FOR_DEPLOYMENT`
+const READY_STATES: ReadonlySet<string> = new Set([
+    'ReadyForDeployment',
+    EnvironmentState.READY_FOR_DEPLOYMENT,
+]);
+
+const CONTENT_TYPE = 'application/json';
+const SEED_DESCRIPTION = 'Initial value from the seed file';
+// CloudFormation rejects a response body over 4 KB
+const MAX_REASON_LENGTH = 1_000;
+
+export interface SeedProperties {
+    ApplicationId: string;
+    EnvironmentId: string;
+    ConfigurationProfileId: string;
+    DeploymentStrategyId: string;
+    Content: string;
+}
+
+const SEED_PROPERTY_NAMES = [
+    'ApplicationId',
+    'EnvironmentId',
+    'ConfigurationProfileId',
+    'DeploymentStrategyId',
+    'Content',
+] as const satisfies ReadonlyArray<keyof SeedProperties>;
+
+const client = new AppConfigClient({});
+
+export async function handler(event: CloudFormationCustomResourceEvent): Promise<void> {
+    const response = await buildResponse(event);
+    await sendResponse(event.ResponseURL, response);
+}
+
+async function buildResponse(
+    event: CloudFormationCustomResourceEvent
+): Promise<CloudFormationCustomResourceResponse> {
+    const request = {
+        StackId: event.StackId,
+        RequestId: event.RequestId,
+        LogicalResourceId: event.LogicalResourceId,
+    };
+
+    try {
+        const PhysicalResourceId = await handleEvent(event);
+        return { ...request, Status: 'SUCCESS', PhysicalResourceId };
+    } catch (error) {
+        return {
+            ...request,
+            Status: 'FAILED',
+            PhysicalResourceId:
+                'PhysicalResourceId' in event ? event.PhysicalResourceId : event.LogicalResourceId,
+            Reason: String(error instanceof Error ? error.message : error).slice(
+                0,
+                MAX_REASON_LENGTH
+            ),
+        };
+    }
+}
+
+async function handleEvent(event: CloudFormationCustomResourceEvent): Promise<string> {
+    if (event.RequestType === 'Delete') {
+        await deleteAllVersions(event.ResourceProperties);
+        return event.PhysicalResourceId;
+    }
+
+    const properties = readSeedProperties(event.ResourceProperties);
+
+    if (
+        event.RequestType === 'Update' &&
+        isSameProfile(properties, readSeedProperties(event.OldResourceProperties))
+    ) {
+        return event.PhysicalResourceId;
+    }
+
+    return seed(properties);
+}
+
+function missingSeedProperties(properties: Record<string, unknown>) {
+    return SEED_PROPERTY_NAMES.filter(name => typeof properties[name] !== 'string');
+}
+
+function readSeedProperties(properties: Record<string, unknown>): SeedProperties {
+    const missing = missingSeedProperties(properties);
+
+    if (missing.length > 0) {
+        throw new Error(`Seed resource is missing properties: ${missing.join(', ')}`);
+    }
+
+    return {
+        ApplicationId: String(properties.ApplicationId),
+        EnvironmentId: String(properties.EnvironmentId),
+        ConfigurationProfileId: String(properties.ConfigurationProfileId),
+        DeploymentStrategyId: String(properties.DeploymentStrategyId),
+        Content: String(properties.Content),
+    };
+}
+
+function isSameProfile(current: SeedProperties, previous: SeedProperties) {
+    return (
+        current.ApplicationId === previous.ApplicationId &&
+        current.ConfigurationProfileId === previous.ConfigurationProfileId
+    );
+}
+
+function physicalResourceId(properties: SeedProperties) {
+    return `${properties.ApplicationId}/${properties.ConfigurationProfileId}`;
+}
+
+async function seed(properties: SeedProperties): Promise<string> {
+    const { ApplicationId, EnvironmentId, ConfigurationProfileId, DeploymentStrategyId } =
+        properties;
+
+    const { VersionNumber } = await client.send(
+        new CreateHostedConfigurationVersionCommand({
+            ApplicationId,
+            ConfigurationProfileId,
+            Content: new TextEncoder().encode(properties.Content),
+            ContentType: CONTENT_TYPE,
+            Description: SEED_DESCRIPTION,
+        })
+    );
+
+    if (VersionNumber === undefined) {
+        throw new Error(`AppConfig returned no version number for profile ${ConfigurationProfileId}`);
+    }
+
+    // One deployment per Environment at a time, so wait for the previous seed's deployment
+    await waitForEnvironment(ApplicationId, EnvironmentId);
+
+    await client.send(
+        new StartDeploymentCommand({
+            ApplicationId,
+            EnvironmentId,
+            ConfigurationProfileId,
+            ConfigurationVersion: String(VersionNumber),
+            DeploymentStrategyId,
+            Description: SEED_DESCRIPTION,
+        })
+    );
+
+    return physicalResourceId(properties);
+}
+
+async function waitForEnvironment(ApplicationId: string, EnvironmentId: string) {
+    const deadline = Date.now() + MAX_WAIT_MS;
+
+    while (true) {
+        const { State } = await client.send(
+            new GetEnvironmentCommand({ ApplicationId, EnvironmentId })
+        );
+
+        if (State && READY_STATES.has(State)) {
+            return;
+        }
+
+        if (Date.now() >= deadline) {
+            throw new Error(
+                `Environment ${EnvironmentId} is still ${State} after ${MAX_WAIT_MS / 1000} seconds. ` +
+                    'Deploy again once its current AppConfig deployment has finished.'
+            );
+        }
+
+        await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+}
+
+/**
+ * A Delete must not fail on bad properties, or the stack cannot be deleted. With nothing to
+ * identify the profile there is nothing to clean up.
+ */
+async function deleteAllVersions(properties: Record<string, unknown>) {
+    if (missingSeedProperties(properties).length > 0) {
+        return;
+    }
+
+    const { ApplicationId, ConfigurationProfileId } = readSeedProperties(properties);
+
+    try {
+        const versionNumbers = await listVersionNumbers(ApplicationId, ConfigurationProfileId);
+
+        for (const VersionNumber of versionNumbers) {
+            await client.send(
+                new DeleteHostedConfigurationVersionCommand({
+                    ApplicationId,
+                    ConfigurationProfileId,
+                    VersionNumber,
+                })
+            );
+        }
+    } catch (error) {
+        if (error instanceof ResourceNotFoundException) {
+            return;
+        }
+        throw error;
+    }
+}
+
+async function listVersionNumbers(ApplicationId: string, ConfigurationProfileId: string) {
+    const versionNumbers: number[] = [];
+    let NextToken: string | undefined;
+
+    do {
+        const page = await client.send(
+            new ListHostedConfigurationVersionsCommand({
+                ApplicationId,
+                ConfigurationProfileId,
+                NextToken,
+            })
+        );
+        versionNumbers.push(...(page.Items ?? []).flatMap(item => item.VersionNumber ?? []));
+        NextToken = page.NextToken;
+    } while (NextToken);
+
+    return versionNumbers;
+}
+
+async function sendResponse(url: string, response: CloudFormationCustomResourceResponse) {
+    // The pre-signed S3 URL is signed without a content type, so send an empty one
+    const result = await fetch(url, {
+        method: 'PUT',
+        headers: { 'content-type': '' },
+        body: JSON.stringify(response),
+    });
+
+    if (!result.ok) {
+        throw new Error(`CloudFormation rejected the response with HTTP ${result.status}`);
+    }
+}

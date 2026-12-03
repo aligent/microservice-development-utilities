@@ -190,8 +190,25 @@ describe('preset generator', () => {
         const APP_CONFIG_FILES = [
             'libs/infra/src/app-config.ts',
             'libs/infra/src/index.spec.ts',
+            'libs/infra/src/service-app-config.ts',
+            'libs/infra/src/service-app-config.spec.ts',
+            'libs/infra/src/handlers/app-config-seed.ts',
+            'libs/infra/src/handlers/app-config-seed.spec.ts',
+            'libs/infra/src/app-config-seeds.spec.ts',
             'libs/infra/vite.config.mjs',
         ];
+        const APP_CONFIG_DEV_DEPENDENCIES = [
+            '@aws-sdk/client-appconfig',
+            'ajv',
+            'ajv-draft-04',
+            'aws-sdk-client-mock',
+            'esbuild',
+        ];
+
+        function readDevDependencies(generated: Tree) {
+            return readJson<{ devDependencies: Record<string, string> }>(generated, 'package.json')
+                .devDependencies;
+        }
 
         function readAllFiles(generated: Tree) {
             const files: Record<string, string | null> = {};
@@ -212,9 +229,58 @@ describe('preset generator', () => {
         it('should leave AppConfig out of the generated workspace when off', async () => {
             await presetGenerator(tree, { ...options, example, appConfig: false });
 
-            APP_CONFIG_FILES.forEach(file => expect(tree.exists(file)).toBe(false));
+            expect(APP_CONFIG_FILES.filter(file => tree.exists(file))).toEqual([]);
             expect(tree.read('libs/infra/src/index.ts', 'utf-8')).not.toContain('appConfig');
+            expect(tree.read('libs/infra/package.json', 'utf-8')).not.toContain('app-config');
             expect(tree.read('libs/infra/README.md', 'utf-8')).not.toContain('AppConfig');
+            expect(readNxJson(tree)?.generators).toBeUndefined();
+        });
+
+        it.each(APP_CONFIG_DEV_DEPENDENCIES)(
+            'should leave %s out of generated devDependencies when off',
+            async dependency => {
+                await presetGenerator(tree, { ...options, example, appConfig: false });
+
+                expect(readDevDependencies(tree)).not.toHaveProperty(dependency);
+            }
+        );
+
+        it.each(APP_CONFIG_DEV_DEPENDENCIES)(
+            'should add %s to generated devDependencies when on',
+            async dependency => {
+                await presetGenerator(tree, { ...options, example, appConfig: true });
+
+                expect(readDevDependencies(tree)[dependency]).toBeTypeOf('string');
+            }
+        );
+
+        it('should keep generated devDependencies sorted when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            const names = Object.keys(readDevDependencies(tree));
+            expect(names).toEqual([...names].sort());
+        });
+
+        it('should turn AppConfig on for every new service when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            expect(readNxJson(tree)?.generators).toEqual({
+                '@aligent/nx-cdk:service': { appConfig: true },
+            });
+        });
+
+        it('should export ServiceAppConfig from the infra library when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            const { exports } = readJson<{ exports: Record<string, Record<string, string>> }>(
+                tree,
+                'libs/infra/package.json'
+            );
+            expect(exports['./service-app-config']).toEqual({
+                types: './src/service-app-config.ts',
+                import: './src/service-app-config.ts',
+                default: './src/service-app-config.ts',
+            });
         });
 
         it.each(['libs/infra/src/index.ts', 'libs/infra/README.md'])(
@@ -229,7 +295,7 @@ describe('preset generator', () => {
         it('should generate the shared AppConfig construct and its tests when on', async () => {
             await presetGenerator(tree, { ...options, example, appConfig: true });
 
-            APP_CONFIG_FILES.forEach(file => expect(tree.exists(file)).toBe(true));
+            expect(APP_CONFIG_FILES.filter(file => !tree.exists(file))).toEqual([]);
         });
 
         it('should create the AppConfig application and instant strategy in SharedInfraStack', async () => {
@@ -263,6 +329,8 @@ describe('preset generator', () => {
             'Do not rename',
             'AppConfig.AllAtOnce',
             'Alarm-driven rollback',
+            'Service Environments and Profiles',
+            'Changing a Value',
         ])('should document "%s" in the infra README when on', async heading => {
             await presetGenerator(tree, { ...options, example, appConfig: true });
 

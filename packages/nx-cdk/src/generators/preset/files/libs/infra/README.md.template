@@ -80,6 +80,27 @@ Secrets (API keys, tokens, passwords) never go in `src/config.ts`. Create them a
 
 CDK creates the resources and the first value of each profile. After that, operators own the values: a change in the AppConfig console is a new hosted configuration version followed by a deployment, and running Lambdas pick it up after the strategy's duration plus the extension's poll interval (45 seconds by default), without a CDK deploy.
 
+#### Service Environments and Profiles
+
+A service generated with the `appConfig` option (the default in this workspace) creates a `ServiceAppConfig` (`src/service-app-config.ts`, imported from `@libs/infra/service-app-config`) in its stack:
+
+- **Environment**: named after the service, so its one-deployment-at-a-time limit never blocks another service.
+- **Profiles**: `addFreeformProfile('Settings', 'settings')` creates a hosted freeform JSON profile named `<service>-settings`. Profile names are not prefixed per stage and every service's profiles share the Application, so they carry the service name.
+- **Seed files**: `app-config/<service>/<profile>.json` holds the first value and `app-config/<service>/<profile>.schema.json` the JSON Schema (draft 4) validator. Keep seeds small and free of secrets; `src/app-config-seeds.spec.ts` checks every seed against its schema, because a seed that fails it fails the first deploy and rolls the stack back.
+- **Seeding**: a create-only custom resource publishes each seed as the first hosted version and starts a deployment with the instant strategy. Seeds run one after another, each waiting up to 2 minutes for the Environment to be ready, and none waits for its deployment to finish, so `cdk deploy` is not blocked. Later deploys never touch the value, even when the seed file changes. Only a replaced profile, which starts empty, is seeded again.
+- **Deletion**: deleting the stack removes every hosted version of each profile first, including versions created in the console, so the profiles and Environment can be deleted.
+- **Permissions**: the seed Lambda (`src/handlers/app-config-seed.ts`) may call `GetEnvironment` and `StartDeployment` on the Application, the service's Environment and the instant strategy, and `CreateHostedConfigurationVersion`, `ListHostedConfigurationVersions`, `DeleteHostedConfigurationVersion` and `StartDeployment` on the service's own profiles and their hosted versions.
+
+A just-created seed Lambda role can occasionally fail the first deploy with "role cannot be assumed by Lambda" while IAM propagates. Deploy again.
+
+#### Changing a Value
+
+1. In the AppConfig console, open the Application, then the service's profile, and create a new hosted configuration version. Paste from the seed file as a starting point if needed.
+2. Start a deployment of that version to the service's Environment, choosing a strategy (see below).
+3. Running Lambdas see the value after the strategy's duration plus the extension's poll interval. AppConfig rejects the deployment if the value fails the profile's schema, and the rejected version is left undeployed.
+
+Update the seed file as well when the new value should apply to stages created later. It does not change any stage already deployed.
+
 #### Deployment Strategies
 
 AppConfig allows one deployment per Environment at a time, and an Environment stays busy for the whole rollout plus the final bake time. Another deployment to the same Environment, even of a different profile, fails with a conflict until it is ready again.

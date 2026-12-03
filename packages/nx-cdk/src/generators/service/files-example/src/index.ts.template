@@ -1,4 +1,7 @@
 import { SharedInfraProps } from '@libs/infra';
+<%_ if (appConfig) { _%>
+import { ServiceAppConfig } from '@libs/infra/service-app-config';
+<%_ } _%>
 import { Stack, StackProps, Stage, Tags } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { NodejsFunctionFromEntry } from '@aligent/cdk-nodejs-function-from-entry';
@@ -31,6 +34,16 @@ export class <%= stack %> extends Stack {
         }
 
         Tags.of(this).add('SERVICE', id);
+<%_ if (appConfig) { _%>
+
+        // Seeded from libs/infra/app-config/<%= name %>, see "Runtime configuration" in the README
+        const appConfig = new ServiceAppConfig(this, 'AppConfig', {
+            serviceName: <%= constant %>.NAME,
+            applicationId: props.appConfigApplicationId,
+            instantStrategyId: props.appConfigInstantStrategyId,
+        });
+        appConfig.addFreeformProfile('Settings', 'settings');
+<%_ } _%>
 
         new NodejsFunctionFromEntry(this, 'ExampleLambda', {
             baseDir: import.meta.dirname,

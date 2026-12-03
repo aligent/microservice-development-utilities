@@ -1,0 +1,67 @@
+import type { SchemaObject } from 'ajv';
+import Ajv from 'ajv-draft-04';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { SEEDS_DIRECTORY } from './service-app-config';
+
+const SCHEMA_SUFFIX = '.schema.json';
+
+/**
+ * Every `<profile>.schema.json` under `app-config/<service>/`, with the seed beside it.
+ */
+function findSchemas() {
+    if (!existsSync(SEEDS_DIRECTORY)) {
+        return [];
+    }
+
+    return readdirSync(SEEDS_DIRECTORY, { recursive: true, encoding: 'utf-8' })
+        .filter(file => file.endsWith(SCHEMA_SUFFIX))
+        .map(file => {
+            const schemaPath = join(SEEDS_DIRECTORY, file);
+            const seedPath = schemaPath.replace(SCHEMA_SUFFIX, '.json');
+            return { name: relative(SEEDS_DIRECTORY, seedPath), schemaPath, seedPath };
+        });
+}
+
+function readJson(path: string): unknown {
+    return JSON.parse(readFileSync(path, 'utf-8'));
+}
+
+function readSchema(path: string): SchemaObject {
+    const schema = readJson(path);
+
+    if (!isSchemaObject(schema)) {
+        throw new Error(`${path} is not a JSON Schema object`);
+    }
+
+    return schema;
+}
+
+function isSchemaObject(value: unknown): value is SchemaObject {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+describe('AppConfig seed files', () => {
+    const schemas = findSchemas();
+
+    it('has a seed file beside every schema', () => {
+        const missing = schemas.filter(({ seedPath }) => !existsSync(seedPath));
+
+        expect(missing.map(({ name }) => name)).toEqual([]);
+    });
+
+    // AppConfig validates with JSON Schema draft 4 when a deployment starts, so a seed that fails
+    // its schema fails the first deploy and rolls the stack back
+    it.each(schemas.filter(({ seedPath }) => existsSync(seedPath)))(
+        '$name passes its schema',
+        ({ schemaPath, seedPath }) => {
+            const ajv = new Ajv({ allErrors: true });
+            const validate = ajv.compile(readSchema(schemaPath));
+
+            const valid = validate(readJson(seedPath));
+
+            expect(valid, ajv.errorsText(validate.errors)).toBe(true);
+        }
+    );
+});

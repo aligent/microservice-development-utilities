@@ -1,0 +1,166 @@
+import { ArnFormat, CustomResource, Duration, Stack } from 'aws-cdk-lib';
+import { CfnConfigurationProfile, CfnEnvironment } from 'aws-cdk-lib/aws-appconfig';
+import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
+import { Tracing } from 'aws-cdk-lib/aws-lambda';
+import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
+import { Construct } from 'constructs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const SEEDS_DIRECTORY = join(import.meta.dirname, '../app-config');
+
+export interface ServiceAppConfigProps {
+    /** Names the service's Environment and profiles, and its seed folder in `app-config/` */
+    readonly serviceName: string;
+    /** `appConfigApplicationId` from the shared infra props */
+    readonly applicationId: string;
+    /** `appConfigInstantStrategyId` from the shared infra props, used to deploy the seeds */
+    readonly instantStrategyId: string;
+    /** @default `libs/infra/app-config/<serviceName>` */
+    readonly seedDirectory?: string;
+}
+
+/**
+ * A service's AWS AppConfig Environment and its configuration profiles, inside the stage's
+ * shared Application.
+ *
+ * Each profile is seeded once from `<profile>.json` in the service's seed folder. After that,
+ * operators own the value: CDK never overwrites it. See "Service Environments and Profiles" in
+ * the README.
+ */
+export class ServiceAppConfig extends Construct {
+    readonly applicationId: string;
+    readonly environmentId: string;
+    private readonly serviceName: string;
+    private readonly instantStrategyId: string;
+    private readonly seedDirectory: string;
+    private readonly seedFunction: NodejsFunction;
+    private lastSeed: CustomResource | undefined;
+
+    constructor(scope: Construct, id: string, props: ServiceAppConfigProps) {
+        super(scope, id);
+
+        this.applicationId = props.applicationId;
+        this.serviceName = props.serviceName;
+        this.instantStrategyId = props.instantStrategyId;
+        this.seedDirectory = props.seedDirectory ?? join(SEEDS_DIRECTORY, props.serviceName);
+
+        const environment = new CfnEnvironment(this, 'Environment', {
+            applicationId: this.applicationId,
+            name: this.serviceName,
+            description: `Runtime configuration for the ${this.serviceName} service`,
+        });
+        this.environmentId = environment.ref;
+
+        this.seedFunction = new NodejsFunction(this, 'SeedFunction', {
+            entry: join(import.meta.dirname, 'handlers/app-config-seed.ts'),
+            description: `Publishes the first value of each ${this.serviceName} AppConfig profile`,
+            memorySize: 256,
+            // Well above the handler's wait for the Environment, so it always responds
+            timeout: Duration.minutes(5),
+            tracing: Tracing.ACTIVE,
+            // The Node.js Lambda runtime provides AWS SDK v3
+            bundling: { externalModules: ['@aws-sdk/*'] },
+        });
+
+        this.seedFunction.addToRolePolicy(
+            new PolicyStatement({
+                actions: ['appconfig:GetEnvironment', 'appconfig:StartDeployment'],
+                resources: [
+                    this.appConfigArn('application', this.applicationId),
+                    this.appConfigArn(
+                        'application',
+                        `${this.applicationId}/environment/${this.environmentId}`
+                    ),
+                    this.appConfigArn('deploymentstrategy', this.instantStrategyId),
+                ],
+            })
+        );
+    }
+
+    /**
+     * Adds a freeform JSON profile named `<serviceName>-<profileName>`, validated by
+     * `<profileName>.schema.json` and seeded from `<profileName>.json` in the seed folder.
+     */
+    addFreeformProfile(id: string, profileName: string): CfnConfigurationProfile {
+        const profile = new CfnConfigurationProfile(this, id, {
+            applicationId: this.applicationId,
+            // Profile names are not prefixed and every service's profiles share the Application
+            name: `${this.serviceName}-${profileName}`,
+            description: `${profileName} for the ${this.serviceName} service`,
+            locationUri: 'hosted',
+            type: 'AWS.Freeform',
+            validators: [
+                { type: 'JSON_SCHEMA', content: this.readSeedFile(`${profileName}.schema.json`) },
+            ],
+        });
+
+        this.addSeed(`${id}Seed`, profile, this.readSeedFile(`${profileName}.json`));
+
+        return profile;
+    }
+
+    private addSeed(id: string, profile: CfnConfigurationProfile, content: string) {
+        const profileArn = this.appConfigArn(
+            'application',
+            `${this.applicationId}/configurationprofile/${profile.ref}`
+        );
+
+        this.seedFunction.addToRolePolicy(
+            new PolicyStatement({
+                actions: [
+                    'appconfig:CreateHostedConfigurationVersion',
+                    'appconfig:ListHostedConfigurationVersions',
+                    'appconfig:DeleteHostedConfigurationVersion',
+                    'appconfig:StartDeployment',
+                ],
+                resources: [profileArn, `${profileArn}/hostedconfigurationversion/*`],
+            })
+        );
+
+        const seed = new CustomResource(this, id, {
+            serviceToken: this.seedFunction.functionArn,
+            resourceType: 'Custom::AppConfigSeed',
+            properties: {
+                ApplicationId: this.applicationId,
+                EnvironmentId: this.environmentId,
+                ConfigurationProfileId: profile.ref,
+                DeploymentStrategyId: this.instantStrategyId,
+                Content: content,
+            },
+        });
+
+        // Parallel seeds race for the Environment's single deployment slot
+        if (this.lastSeed) {
+            seed.node.addDependency(this.lastSeed);
+        }
+        this.lastSeed = seed;
+    }
+
+    private readSeedFile(fileName: string) {
+        const path = join(this.seedDirectory, fileName);
+
+        if (!existsSync(path)) {
+            throw new Error(`Missing AppConfig seed file for ${this.serviceName}: ${path}`);
+        }
+
+        const content = readFileSync(path, 'utf-8');
+
+        try {
+            JSON.parse(content);
+        } catch {
+            throw new Error(`AppConfig seed file is not valid JSON: ${path}`);
+        }
+
+        return content;
+    }
+
+    private appConfigArn(resource: string, resourceName: string) {
+        return Stack.of(this).formatArn({
+            service: 'appconfig',
+            resource,
+            resourceName,
+            arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+        });
+    }
+}

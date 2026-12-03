@@ -26,8 +26,25 @@ function addTsConfigReference(tree: Tree, referencePath: string) {
     });
 }
 
+const SERVICE_APP_CONFIG_PATH = 'libs/infra/src/service-app-config.ts';
+const APP_CONFIG_SEEDS_FOLDER = 'libs/infra/app-config';
+
+function assertWorkspaceHasAppConfig(tree: Tree) {
+    if (!tree.exists(SERVICE_APP_CONFIG_PATH)) {
+        throw new Error(
+            `The appConfig option needs ${SERVICE_APP_CONFIG_PATH}, which the preset generates with its appConfig option.`
+        );
+    }
+}
+
 export async function serviceGenerator(tree: Tree, options: ServiceGeneratorSchema) {
     assertValidServiceName(options.name);
+
+    const appConfig = options.appConfig ?? false;
+
+    if (appConfig) {
+        assertWorkspaceHasAppConfig(tree);
+    }
 
     const projectRoot = `${SERVICES_FOLDER}/${options.name}`;
     const nameParts = splitInputName(options.name);
@@ -41,6 +58,8 @@ export async function serviceGenerator(tree: Tree, options: ServiceGeneratorSche
 
     const templateVars = {
         ...options,
+        appConfig,
+        seedsFolder: `${APP_CONFIG_SEEDS_FOLDER}/${options.name}`,
         serviceName: nameParts.join(' '),
         constant,
         stack,
@@ -51,6 +70,15 @@ export async function serviceGenerator(tree: Tree, options: ServiceGeneratorSche
 
     if (options.example) {
         generateFiles(tree, join(__dirname, 'files-example'), projectRoot, templateVars);
+    }
+
+    if (appConfig) {
+        generateFiles(
+            tree,
+            join(__dirname, 'files-app-config-seeds'),
+            templateVars.seedsFolder,
+            templateVars
+        );
     }
 
     // Generate service's tsconfigs

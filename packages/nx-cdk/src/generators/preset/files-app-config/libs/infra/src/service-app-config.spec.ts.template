@@ -1,0 +1,190 @@
+import { App, Stack, Stage } from 'aws-cdk-lib';
+import { Match, Template } from 'aws-cdk-lib/assertions';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { SharedInfraStack } from './index';
+import { ServiceAppConfig } from './service-app-config';
+
+const SCHEMA = {
+    $schema: 'http://json-schema.org/draft-04/schema#',
+    type: 'object',
+    properties: { maxBatchSize: { type: 'integer', minimum: 1, maximum: 100 } },
+    required: ['maxBatchSize'],
+};
+
+function writeSeeds(files: Record<string, string>) {
+    const seedDirectory = mkdtempSync(join(tmpdir(), 'app-config-seeds-'));
+
+    for (const [name, content] of Object.entries(files)) {
+        writeFileSync(join(seedDirectory, name), content);
+    }
+
+    return seedDirectory;
+}
+
+const SEEDS = {
+    'settings.json': JSON.stringify({ maxBatchSize: 10 }),
+    'settings.schema.json': JSON.stringify(SCHEMA),
+    'limits.json': JSON.stringify({ maxBatchSize: 20 }),
+    'limits.schema.json': JSON.stringify(SCHEMA),
+};
+
+/**
+ * Mirrors a generated service stack: a stack in the same stage as `SharedInfraStack` that
+ * receives the shared props.
+ */
+function synthService(profiles: string[] = ['settings'], seedDirectory = writeSeeds(SEEDS)) {
+    const stage = new Stage(new App({ context: { NAME: 'test-int' } }), 'dev');
+    const sharedInfra = new SharedInfraStack(stage, 'shared-infra');
+    const { appConfigApplicationId, appConfigInstantStrategyId } = sharedInfra.getProps();
+    const stack = new Stack(stage, 'orders');
+
+    const appConfig = new ServiceAppConfig(stack, 'AppConfig', {
+        serviceName: 'orders',
+        applicationId: appConfigApplicationId,
+        instantStrategyId: appConfigInstantStrategyId,
+        seedDirectory,
+    });
+    for (const profile of profiles) {
+        appConfig.addFreeformProfile(`Profile-${profile}`, profile);
+    }
+
+    return { stack, template: Template.fromStack(stack) };
+}
+
+function logicalIdOf(template: Template, resourceType: string) {
+    const [logicalId] = Object.keys(template.findResources(resourceType));
+    return logicalId;
+}
+
+describe('ServiceAppConfig', () => {
+    it('creates an Environment named after the service in the shared Application', () => {
+        const { template } = synthService();
+
+        template.resourceCountIs('AWS::AppConfig::Environment', 1);
+        template.hasResourceProperties('AWS::AppConfig::Environment', {
+            Name: 'orders',
+            ApplicationId: { 'Fn::ImportValue': Match.stringLikeRegexp('AppConfigApplication') },
+        });
+    });
+
+    it('creates a hosted freeform profile named with the service name', () => {
+        const { template } = synthService();
+
+        template.hasResourceProperties('AWS::AppConfig::ConfigurationProfile', {
+            Name: 'orders-settings',
+            LocationUri: 'hosted',
+            Type: 'AWS.Freeform',
+        });
+    });
+
+    it('validates the profile with its JSON schema', () => {
+        const { template } = synthService();
+
+        template.hasResourceProperties('AWS::AppConfig::ConfigurationProfile', {
+            Validators: [{ Type: 'JSON_SCHEMA', Content: JSON.stringify(SCHEMA) }],
+        });
+    });
+
+    it('seeds the profile with its seed file using the shared instant strategy', () => {
+        const { template } = synthService();
+
+        template.hasResourceProperties('Custom::AppConfigSeed', {
+            ConfigurationProfileId: {
+                Ref: logicalIdOf(template, 'AWS::AppConfig::ConfigurationProfile'),
+            },
+            EnvironmentId: { Ref: logicalIdOf(template, 'AWS::AppConfig::Environment') },
+            DeploymentStrategyId: {
+                'Fn::ImportValue': Match.stringLikeRegexp('AppConfigInstantStrategy'),
+            },
+            Content: SEEDS['settings.json'],
+        });
+    });
+
+    it('creates no deployment strategy or native deployment of its own', () => {
+        const { template } = synthService();
+
+        template.resourceCountIs('AWS::AppConfig::DeploymentStrategy', 0);
+        template.resourceCountIs('AWS::AppConfig::Deployment', 0);
+        template.resourceCountIs('AWS::AppConfig::HostedConfigurationVersion', 0);
+    });
+
+    it('runs the seeds one after another', () => {
+        const { template } = synthService(['settings', 'limits']);
+
+        const seeds = template.findResources('Custom::AppConfigSeed');
+        const [firstId] = Object.keys(seeds);
+
+        const dependsOn = Object.values(seeds).map(seed => seed.DependsOn);
+        expect(dependsOn).toEqual([undefined, [firstId]]);
+    });
+
+    it('shares one seed function across the profiles', () => {
+        const { template } = synthService(['settings', 'limits']);
+
+        template.resourceCountIs('AWS::Lambda::Function', 1);
+        template.resourceCountIs('Custom::AppConfigSeed', 2);
+    });
+
+    it('gives the seed function a timeout well above its wait for the Environment', () => {
+        const { template } = synthService();
+
+        template.hasResourceProperties('AWS::Lambda::Function', {
+            Timeout: 300,
+            MemorySize: 256,
+            TracingConfig: { Mode: 'Active' },
+        });
+    });
+
+    it('lets the seed function manage only its own profiles', () => {
+        const { template } = synthService();
+
+        template.hasResourceProperties('AWS::IAM::Policy', {
+            PolicyDocument: {
+                Statement: Match.arrayWith([
+                    Match.objectLike({
+                        Action: Match.arrayWith([
+                            'appconfig:CreateHostedConfigurationVersion',
+                            'appconfig:DeleteHostedConfigurationVersion',
+                        ]),
+                        Resource: Match.arrayWith([
+                            {
+                                'Fn::Join': [
+                                    '',
+                                    Match.arrayWith([
+                                        Match.stringLikeRegexp('/configurationprofile/'),
+                                        {
+                                            Ref: logicalIdOf(
+                                                template,
+                                                'AWS::AppConfig::ConfigurationProfile'
+                                            ),
+                                        },
+                                    ]),
+                                ],
+                            },
+                        ]),
+                    }),
+                ]),
+            },
+        });
+    });
+
+    it('refuses to synth without a seed file', () => {
+        const seedDirectory = writeSeeds({ 'settings.schema.json': JSON.stringify(SCHEMA) });
+
+        expect(() => synthService(['settings'], seedDirectory)).toThrow(
+            'Missing AppConfig seed file for orders'
+        );
+    });
+
+    it('refuses to synth a seed file that is not JSON', () => {
+        const seedDirectory = writeSeeds({
+            'settings.json': '{ maxBatchSize: 10',
+            'settings.schema.json': JSON.stringify(SCHEMA),
+        });
+
+        expect(() => synthService(['settings'], seedDirectory)).toThrow('not valid JSON');
+    });
+});

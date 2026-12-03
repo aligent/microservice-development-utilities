@@ -2,4 +2,5 @@
 export interface ServiceGeneratorSchema {
     name: string;
     example?: boolean;
+    appConfig?: boolean;
 }

@@ -1,0 +1,264 @@
+import {
+    AppConfigClient,
+    BadRequestException,
+    CreateHostedConfigurationVersionCommand,
+    DeleteHostedConfigurationVersionCommand,
+    EnvironmentState,
+    GetEnvironmentCommand,
+    ListHostedConfigurationVersionsCommand,
+    ResourceNotFoundException,
+    StartDeploymentCommand,
+} from '@aws-sdk/client-appconfig';
+import type {
+    CloudFormationCustomResourceCreateEvent,
+    CloudFormationCustomResourceDeleteEvent,
+    CloudFormationCustomResourceUpdateEvent,
+} from 'aws-lambda';
+import { mockClient } from 'aws-sdk-client-mock';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { handler, MAX_WAIT_MS, POLL_INTERVAL_MS } from './app-config-seed';
+
+// AppConfig returns this spelling, although the SDK's types only know `READY_FOR_DEPLOYMENT`
+const OBSERVED_READY_STATE: string = 'ReadyForDeployment';
+
+const appConfig = mockClient(AppConfigClient);
+const fetchMock = vi.fn<typeof fetch>();
+
+const PROPERTIES = {
+    ServiceToken: 'arn:aws:lambda:ap-southeast-2:123456789012:function:seed',
+    ApplicationId: 'app1234',
+    EnvironmentId: 'env1234',
+    ConfigurationProfileId: 'prof1234',
+    DeploymentStrategyId: 'strat123',
+    Content: '{"maxBatchSize":10}',
+};
+
+const REQUEST = {
+    ServiceToken: PROPERTIES.ServiceToken,
+    ResponseURL: 'https://cloudformation-custom-resource-response.example.com/response',
+    StackId: 'arn:aws:cloudformation:ap-southeast-2:123456789012:stack/orders/1',
+    RequestId: 'request-1',
+    LogicalResourceId: 'SettingsSeed',
+    ResourceType: 'Custom::AppConfigSeed',
+};
+
+const createEvent: CloudFormationCustomResourceCreateEvent = {
+    ...REQUEST,
+    RequestType: 'Create',
+    ResourceProperties: PROPERTIES,
+};
+
+function updateEvent(
+    oldProperties: Partial<typeof PROPERTIES>
+): CloudFormationCustomResourceUpdateEvent {
+    return {
+        ...REQUEST,
+        RequestType: 'Update',
+        PhysicalResourceId: 'app1234/prof1234',
+        ResourceProperties: { ...PROPERTIES, Content: '{"maxBatchSize":50}' },
+        OldResourceProperties: { ...PROPERTIES, ...oldProperties },
+    };
+}
+
+const deleteEvent: CloudFormationCustomResourceDeleteEvent = {
+    ...REQUEST,
+    RequestType: 'Delete',
+    PhysicalResourceId: 'app1234/prof1234',
+    ResourceProperties: PROPERTIES,
+};
+
+function sentResponse() {
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe(REQUEST.ResponseURL);
+    expect(init?.method).toBe('PUT');
+    return JSON.parse(String(init?.body));
+}
+
+describe('AppConfig seed handler', () => {
+    beforeEach(() => {
+        appConfig.reset();
+        appConfig.on(CreateHostedConfigurationVersionCommand).resolves({ VersionNumber: 1 });
+        appConfig
+            .on(GetEnvironmentCommand)
+            .resolves({ State: OBSERVED_READY_STATE as EnvironmentState });
+        appConfig.on(StartDeploymentCommand).resolves({ DeploymentNumber: 1 });
+        fetchMock.mockReset().mockResolvedValue(new Response(null, { status: 200 }));
+        vi.stubGlobal('fetch', fetchMock);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
+    describe('on create', () => {
+        it('publishes the seed as a hosted version', async () => {
+            await handler(createEvent);
+
+            const [call] = appConfig.commandCalls(CreateHostedConfigurationVersionCommand);
+            expect(call?.args[0].input).toMatchObject({
+                ApplicationId: 'app1234',
+                ConfigurationProfileId: 'prof1234',
+                ContentType: 'application/json',
+            });
+            expect(call?.args[0].input.Content).toEqual(
+                new TextEncoder().encode(PROPERTIES.Content)
+            );
+        });
+
+        it('deploys that version with the given strategy', async () => {
+            await handler(createEvent);
+
+            const [call] = appConfig.commandCalls(StartDeploymentCommand);
+            expect(call?.args[0].input).toMatchObject({
+                ApplicationId: 'app1234',
+                EnvironmentId: 'env1234',
+                ConfigurationProfileId: 'prof1234',
+                ConfigurationVersion: '1',
+                DeploymentStrategyId: 'strat123',
+            });
+        });
+
+        it('responds with success', async () => {
+            await handler(createEvent);
+
+            expect(sentResponse()).toEqual({
+                Status: 'SUCCESS',
+                PhysicalResourceId: 'app1234/prof1234',
+                StackId: REQUEST.StackId,
+                RequestId: REQUEST.RequestId,
+                LogicalResourceId: REQUEST.LogicalResourceId,
+            });
+        });
+
+        it('waits until the environment is ready before deploying', async () => {
+            vi.useFakeTimers();
+            appConfig
+                .on(GetEnvironmentCommand)
+                .resolvesOnce({ State: EnvironmentState.DEPLOYING })
+                .resolvesOnce({ State: EnvironmentState.DEPLOYING })
+                .resolves({ State: OBSERVED_READY_STATE as EnvironmentState });
+
+            const done = handler(createEvent);
+            await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2);
+            await done;
+
+            expect(appConfig.commandCalls(GetEnvironmentCommand)).toHaveLength(3);
+            expect(appConfig.commandCalls(StartDeploymentCommand)).toHaveLength(1);
+            expect(sentResponse().Status).toBe('SUCCESS');
+        });
+
+        it('also accepts the ready state as the SDK spells it', async () => {
+            appConfig
+                .on(GetEnvironmentCommand)
+                .resolves({ State: EnvironmentState.READY_FOR_DEPLOYMENT });
+
+            await handler(createEvent);
+
+            expect(appConfig.commandCalls(StartDeploymentCommand)).toHaveLength(1);
+        });
+
+        it('fails without deploying when the environment never becomes ready', async () => {
+            vi.useFakeTimers();
+            appConfig.on(GetEnvironmentCommand).resolves({ State: EnvironmentState.DEPLOYING });
+
+            const done = handler(createEvent);
+            await vi.advanceTimersByTimeAsync(MAX_WAIT_MS + POLL_INTERVAL_MS);
+            await done;
+
+            expect(appConfig.commandCalls(StartDeploymentCommand)).toHaveLength(0);
+            expect(sentResponse()).toMatchObject({
+                Status: 'FAILED',
+                Reason: expect.stringContaining('env1234 is still DEPLOYING'),
+            });
+        });
+
+        it('responds with the failure when AppConfig rejects the seed', async () => {
+            appConfig.on(StartDeploymentCommand).rejects(
+                new BadRequestException({
+                    message: 'numeric instance is greater than the required maximum',
+                    $metadata: {},
+                })
+            );
+
+            await handler(createEvent);
+
+            expect(sentResponse()).toMatchObject({
+                Status: 'FAILED',
+                PhysicalResourceId: REQUEST.LogicalResourceId,
+                Reason: 'numeric instance is greater than the required maximum',
+            });
+        });
+
+        it('fails when a seed property is missing', async () => {
+            await handler({
+                ...createEvent,
+                ResourceProperties: { ServiceToken: PROPERTIES.ServiceToken },
+            });
+
+            expect(sentResponse().Reason).toContain('ApplicationId');
+            expect(appConfig.calls()).toHaveLength(0);
+        });
+    });
+
+    describe('on update', () => {
+        it('leaves the deployed value alone when the seed content changes', async () => {
+            await handler(updateEvent({}));
+
+            expect(appConfig.calls()).toHaveLength(0);
+            expect(sentResponse()).toMatchObject({
+                Status: 'SUCCESS',
+                PhysicalResourceId: 'app1234/prof1234',
+            });
+        });
+
+        it('seeds a replacement profile, which starts empty', async () => {
+            await handler(updateEvent({ ConfigurationProfileId: 'oldprof' }));
+
+            expect(appConfig.commandCalls(CreateHostedConfigurationVersionCommand)).toHaveLength(1);
+            expect(appConfig.commandCalls(StartDeploymentCommand)).toHaveLength(1);
+            expect(sentResponse().PhysicalResourceId).toBe('app1234/prof1234');
+        });
+    });
+
+    describe('on delete', () => {
+        it('removes every hosted version of the profile', async () => {
+            appConfig
+                .on(ListHostedConfigurationVersionsCommand)
+                .resolvesOnce({ Items: [{ VersionNumber: 1 }, { VersionNumber: 2 }], NextToken: 'next' })
+                .resolves({ Items: [{ VersionNumber: 3 }] });
+            appConfig.on(DeleteHostedConfigurationVersionCommand).resolves({});
+
+            await handler(deleteEvent);
+
+            const deleted = appConfig
+                .commandCalls(DeleteHostedConfigurationVersionCommand)
+                .map(call => call.args[0].input.VersionNumber);
+            expect(deleted).toEqual([1, 2, 3]);
+            expect(sentResponse()).toMatchObject({
+                Status: 'SUCCESS',
+                PhysicalResourceId: 'app1234/prof1234',
+            });
+        });
+
+        it('succeeds without touching AppConfig when the properties are missing', async () => {
+            await handler({
+                ...deleteEvent,
+                ResourceProperties: { ServiceToken: PROPERTIES.ServiceToken },
+            });
+
+            expect(appConfig.calls()).toHaveLength(0);
+            expect(sentResponse().Status).toBe('SUCCESS');
+        });
+
+        it('succeeds when the profile is already gone', async () => {
+            appConfig
+                .on(ListHostedConfigurationVersionsCommand)
+                .rejects(new ResourceNotFoundException({ message: 'Not found', $metadata: {} }));
+
+            await handler(deleteEvent);
+
+            expect(sentResponse().Status).toBe('SUCCESS');
+        });
+    });
+});

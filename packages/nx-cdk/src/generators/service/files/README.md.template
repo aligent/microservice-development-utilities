@@ -65,6 +65,18 @@ This service gets its configuration and secrets from `SharedInfraStack` (see `li
 |---|---|---|
 | `eCommerceCredentialsSecret` | `{applicationName}/e-commerce-credentials` | eCommerce API credentials |
 -->
+<%_ if (appConfig) { _%>
+
+### Runtime configuration (AppConfig)
+
+Values operators change without a deploy live in this service's AWS AppConfig Environment (`<%= name %>`, prefixed per stage), inside the stage's shared Application. See "Runtime Configuration (AppConfig)" in `libs/infra/README.md`.
+
+| Profile | Seed | Schema |
+| --- | --- | --- |
+| `<%= name %>-settings` | `<%= seedsFolder %>/settings.json` | `<%= seedsFolder %>/settings.schema.json` |
+
+The seed is deployed once, on the first deploy of each stage. Editing the seed file later changes nothing in a deployed stage: change the value in the AppConfig console instead (a new hosted configuration version, then a deployment). AppConfig rejects a deployment whose value fails the schema.
+<%_ } _%>
 
 ## Deployment
 

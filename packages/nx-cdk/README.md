@@ -65,8 +65,10 @@ The preset generator scaffolds:
   - `README.md` - How to add stage config and secrets
   - With `appConfig`:
     - `src/app-config.ts` - `SharedAppConfig`, which creates the stage's AppConfig Application and one instant (no bake) deployment strategy. `SharedInfraProps` passes their IDs to service stacks as `appConfigApplicationId` and `appConfigInstantStrategyId`
-    - `src/index.spec.ts` and `vite.config.mjs` - CDK template assertions for `SharedInfraStack`, including the Application and strategy, run by the workspace's `yarn test`
-    - The README also covers deployment strategies and which values belong in `src/config.ts`, AppConfig or Secrets Manager
+    - `src/service-app-config.ts` - `ServiceAppConfig`, which gives a service its own Environment and hosted freeform JSON profiles, each seeded once from `app-config/<service>/<profile>.json` and validated by the JSON Schema beside it. A create-only custom resource (`src/handlers/app-config-seed.ts`, bundled by CDK's `NodejsFunction`) publishes and deploys the seed with the instant strategy and never overwrites a value changed in the console
+    - `src/index.spec.ts`, `src/service-app-config.spec.ts`, `src/handlers/app-config-seed.spec.ts`, `src/app-config-seeds.spec.ts` and `vite.config.mjs` - CDK template assertions, seed handler tests and a check of every seed file against its schema, run by the workspace's `yarn test`
+    - The README also covers deployment strategies, how operators change a value and which values belong in `src/config.ts`, AppConfig or Secrets Manager
+    - `nx.json` turns the service generator's `appConfig` option on by default, and `package.json` adds the dev dependencies the AppConfig code and tests need (`@aws-sdk/client-appconfig`, `esbuild`, `ajv`, `ajv-draft-04`, `aws-sdk-client-mock`)
 
 ### Service Generator
 
@@ -83,10 +85,11 @@ yarn nx g service <service-name>
 
 #### Options
 
-| Option    | Type    | Required | Default | Description                                                               |
-| --------- | ------- | -------- | ------- | ------------------------------------------------------------------------- |
-| `name`    | string  | Yes      | -       | The name of the service (cannot contain 'Stack' or 'Service' in the name) |
-| `example` | boolean | No       | `false` | Generate example code with sample resources                               |
+| Option      | Type    | Required | Default | Description                                                                                                                                       |
+| ----------- | ------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`      | string  | Yes      | -       | The name of the service (cannot contain 'Stack' or 'Service' in the name)                                                                         |
+| `example`   | boolean | No       | `false` | Generate example code with sample resources                                                                                                       |
+| `appConfig` | boolean | No       | `false` | Give the service an AppConfig Environment and a seeded freeform profile. Defaults to `true` in workspaces generated with the preset's `appConfig` |
 
 #### What it creates
 
@@ -102,6 +105,11 @@ The service generator creates a new service in `services/<service-name>/` with:
 
 - **Root updates**:
   - Adds the service to the root `tsconfig.json` references for proper TypeScript project references
+
+- **With `appConfig`**:
+  - `src/index.ts` creates a `ServiceAppConfig` with a `<service>-settings` freeform profile
+  - `libs/infra/app-config/<service>/settings.json` and `settings.schema.json` - the profile's seed and its JSON Schema validator
+  - The service README describes the profile and how to change its value
 
 - **Application updates**:
   - Adds the stack to the main CDK application
