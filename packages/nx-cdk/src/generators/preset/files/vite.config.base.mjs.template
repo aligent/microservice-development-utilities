@@ -6,6 +6,8 @@ export const baseConfig = defineConfig(() => {
         test: {
             globals: true,
             watch: false,
+            // A newly generated service has no tests yet and must not fail `yarn test`
+            passWithNoTests: true,
             environment: 'node',
             reporters: ['default'],
             coverage: {

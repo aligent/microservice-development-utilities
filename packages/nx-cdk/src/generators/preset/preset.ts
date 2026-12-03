@@ -22,6 +22,8 @@ export async function presetGenerator(tree: Tree, options: PresetGeneratorSchema
 
     const templateVars = {
         ...options,
+        example: options.example ?? false,
+        appConfig: options.appConfig ?? false,
         projectName,
         folderName: destination || name,
         nodeRuntime: `${nodeVersionMajor}_X`,
@@ -30,8 +32,12 @@ export async function presetGenerator(tree: Tree, options: PresetGeneratorSchema
 
     generateFiles(tree, join(__dirname, 'files'), '.', templateVars);
 
-    if (options.example) {
+    if (templateVars.example) {
         generateFiles(tree, join(__dirname, 'files-example'), '.', templateVars);
+    }
+
+    if (templateVars.appConfig) {
+        generateFiles(tree, join(__dirname, 'files-app-config'), '.', templateVars);
     }
 
     updateNxJson(tree, { ...NX_JSON });

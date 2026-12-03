@@ -1,0 +1,57 @@
+import { Duration, Stage } from 'aws-cdk-lib';
+import { Application, DeploymentStrategy, RolloutStrategy } from 'aws-cdk-lib/aws-appconfig';
+import { Construct } from 'constructs';
+
+/**
+ * The stage's AWS AppConfig Application and its one custom deployment strategy, shared by every
+ * service. Each service creates its own Environment and profiles under the Application.
+ *
+ * See "Runtime Configuration (AppConfig)" in the README.
+ */
+export class SharedAppConfig extends Construct {
+    readonly applicationId: string;
+    readonly instantStrategyId: string;
+
+    constructor(scope: Construct, id: string) {
+        super(scope, id);
+
+        // Do not rename this construct id. A new id replaces the Application, which replaces
+        // every service's Environment and profiles and discards the values operators have set.
+        const application = new Application(this, 'Application', {
+            applicationName: 'app-config',
+            description: 'Runtime configuration and feature flags shared by every service',
+        });
+
+        // Deployment strategies are account-level and the resource prefix aspect does not
+        // rename them, so the name carries the prefix to tell projects in one account apart.
+        const instantStrategy = new DeploymentStrategy(this, 'InstantStrategy', {
+            deploymentStrategyName: `${resourcePrefix(this)}-instant`,
+            description: 'Deploys to every target at once with no bake time',
+            rolloutStrategy: RolloutStrategy.linear({
+                growthFactor: 100,
+                deploymentDuration: Duration.minutes(0),
+                finalBakeTime: Duration.minutes(0),
+            }),
+        });
+
+        this.applicationId = application.applicationId;
+        this.instantStrategyId = instantStrategy.deploymentStrategyId;
+    }
+}
+
+/**
+ * Builds the same prefix as the `ResourcePrefixAspect` in `application/bin/main.ts`, from the
+ * application `NAME` context and the stage name.
+ */
+function resourcePrefix(scope: Construct) {
+    const name: unknown = scope.node.tryGetContext('NAME');
+    const stageName = Stage.of(scope)?.stageName;
+
+    if (typeof name !== 'string' || !stageName) {
+        throw new Error(
+            'SharedAppConfig needs the NAME context from application/bin/main.ts and a CDK Stage'
+        );
+    }
+
+    return `${name}-${stageName}`;
+}

@@ -10,7 +10,9 @@ export const NX_JSON: NxJsonConfiguration = {
     plugins: [
         { plugin: '@nx/eslint/plugin', options: {} },
         { plugin: '@nx/js/typescript', options: { build: false } },
-        { plugin: '@nx/vite', options: {} },
+        // The package root exports no createNodes, so `@nx/vite` alone infers no test targets.
+        // Vite's typecheck skips spec files, so `typecheck` stays with the TypeScript plugin.
+        { plugin: '@nx/vite/plugin', options: { typecheckTargetName: 'vite:typecheck' } },
     ],
     namedInputs: {
         default: ['{projectRoot}/**/*', 'sharedGlobals'],

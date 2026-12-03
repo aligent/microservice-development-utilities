@@ -1,0 +1,78 @@
+import { App, Stage } from 'aws-cdk-lib';
+import { Template } from 'aws-cdk-lib/assertions';
+import { describe, expect, it } from 'vitest';
+import { SharedInfraStack } from './index';
+
+function synthSharedInfra(
+    stageName = 'dev',
+    context: Record<string, string> = { NAME: 'test-int' }
+) {
+    const stage = new Stage(new App({ context }), stageName);
+    const stack = new SharedInfraStack(stage, 'shared-infra');
+
+    return { stack, template: Template.fromStack(stack) };
+}
+
+describe('SharedInfraStack', () => {
+    it('refuses to synth outside a CDK Stage', () => {
+        expect(() => new SharedInfraStack(new App(), 'shared-infra')).toThrow('CDK Stage');
+    });
+<%_ if (example) { _%>
+
+    it('refuses to synth a stage without stage config', () => {
+        expect(() => synthSharedInfra('xyz')).toThrow(
+            "Missing Example configuration for stage 'xyz'"
+        );
+    });
+
+    it('refuses to synth a stage with TODO stage config values', () => {
+        expect(() => synthSharedInfra('prd')).toThrow('still has TODO values');
+    });
+<%_ } _%>
+
+    describe('AppConfig', () => {
+        it('creates one AppConfig application', () => {
+            const { template } = synthSharedInfra();
+
+            template.resourceCountIs('AWS::AppConfig::Application', 1);
+        });
+
+        it('keeps the application construct id, so the application is never replaced', () => {
+            const { template } = synthSharedInfra();
+
+            const applications = template.findResources('AWS::AppConfig::Application');
+            expect(Object.keys(applications)).toEqual(['AppConfigApplicationF162A144']);
+        });
+
+        it('creates an instant deployment strategy named with the resource prefix', () => {
+            const { template } = synthSharedInfra();
+
+            template.resourceCountIs('AWS::AppConfig::DeploymentStrategy', 1);
+            template.hasResourceProperties('AWS::AppConfig::DeploymentStrategy', {
+                Name: 'test-int-dev-instant',
+                DeploymentDurationInMinutes: 0,
+                FinalBakeTimeInMinutes: 0,
+                GrowthFactor: 100,
+            });
+        });
+
+        it('passes the application and strategy ids to service stacks', () => {
+            const { stack, template } = synthSharedInfra();
+            const [applicationId] = Object.keys(
+                template.findResources('AWS::AppConfig::Application')
+            );
+            const [strategyId] = Object.keys(
+                template.findResources('AWS::AppConfig::DeploymentStrategy')
+            );
+
+            const { appConfigApplicationId, appConfigInstantStrategyId } = stack.getProps();
+
+            expect(stack.resolve(appConfigApplicationId)).toEqual({ Ref: applicationId });
+            expect(stack.resolve(appConfigInstantStrategyId)).toEqual({ Ref: strategyId });
+        });
+
+        it('refuses to synth without the NAME context', () => {
+            expect(() => synthSharedInfra('dev', {})).toThrow('NAME context');
+        });
+    });
+});

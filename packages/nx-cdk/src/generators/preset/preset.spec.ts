@@ -45,6 +45,20 @@ describe('preset generator', () => {
         expect(infraConfig).not.toContain('EXAMPLE_CONFIGURATIONS');
     });
 
+    it('should generate AppConfig without an explicit example option', async () => {
+        await presetGenerator(tree, { name: 'test', nodeVersion: '24.11.0', appConfig: true });
+
+        expect(tree.read('libs/infra/src/index.spec.ts', 'utf-8')).not.toContain('TODO values');
+    });
+
+    it('should generate empty shared props when example and appConfig are both off', async () => {
+        await presetGenerator(tree, { ...options, example: false, appConfig: false });
+
+        const infraIndex = tree.read('libs/infra/src/index.ts', 'utf-8') ?? '';
+        expect(infraIndex).toMatch(/getProps\(\): SharedInfraProps \{\s*return \{\};\s*\}/);
+        expect(infraIndex).toMatch(/interface SharedInfraProps \{\s*\/\/ TODO[^\n]*\s*\}/);
+    });
+
     it.each([true, false])(
         'should not use SSM parameters in generated files when example is %s',
         async example => {
@@ -68,6 +82,35 @@ describe('preset generator', () => {
         expect(baseConfig).not.toContain('defineLambdaEnvironments');
         expect(baseConfig).not.toContain('shimBanner');
         expect(baseConfig).not.toContain('stripUnneededPlugins');
+    });
+
+    it('should register the Vite plugin entry that infers test targets', async () => {
+        await presetGenerator(tree, options);
+
+        const plugins = readNxJson(tree)?.plugins ?? [];
+        const pluginNames = plugins.map(entry =>
+            typeof entry === 'string' ? entry : entry.plugin
+        );
+        expect(pluginNames).toContain('@nx/vite/plugin');
+        expect(pluginNames).not.toContain('@nx/vite');
+    });
+
+    it('should leave the typecheck target to the TypeScript plugin', async () => {
+        await presetGenerator(tree, options);
+
+        const vitePlugin = readNxJson(tree)?.plugins?.find(
+            entry => typeof entry !== 'string' && entry.plugin === '@nx/vite/plugin'
+        );
+        const viteOptions = typeof vitePlugin === 'string' ? {} : vitePlugin?.options;
+        expect(viteOptions).toHaveProperty('typecheckTargetName');
+        expect(viteOptions).not.toHaveProperty('typecheckTargetName', 'typecheck');
+    });
+
+    it('should pass test runs for projects without test files', async () => {
+        await presetGenerator(tree, options);
+
+        const baseConfig = tree.read('vite.config.base.mjs', 'utf-8');
+        expect(baseConfig).toContain('passWithNoTests: true');
     });
 
     it('should include @aligent/vite-plugin-handler in generated devDependencies', async () => {
@@ -140,6 +183,90 @@ describe('preset generator', () => {
 
             const stacks = tree.read('application/lib/service-stacks.ts', 'utf-8');
             expect(stacks).toContain('...(process.env.CDK_DEFAULT_ACCOUNT && {');
+        });
+    });
+
+    describe.each([true, false])('AppConfig option when example is %s', example => {
+        const APP_CONFIG_FILES = [
+            'libs/infra/src/app-config.ts',
+            'libs/infra/src/index.spec.ts',
+            'libs/infra/vite.config.mjs',
+        ];
+
+        function readAllFiles(generated: Tree) {
+            const files: Record<string, string | null> = {};
+            visitNotIgnoredFiles(generated, '.', path => {
+                files[path] = generated.read(path, 'utf-8');
+            });
+            return files;
+        }
+
+        it('should default to off', async () => {
+            const withDefault = createTreeWithEmptyWorkspace();
+            await presetGenerator(withDefault, { ...options, example });
+            await presetGenerator(tree, { ...options, example, appConfig: false });
+
+            expect(readAllFiles(withDefault)).toEqual(readAllFiles(tree));
+        });
+
+        it('should leave AppConfig out of the generated workspace when off', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: false });
+
+            APP_CONFIG_FILES.forEach(file => expect(tree.exists(file)).toBe(false));
+            expect(tree.read('libs/infra/src/index.ts', 'utf-8')).not.toContain('appConfig');
+            expect(tree.read('libs/infra/README.md', 'utf-8')).not.toContain('AppConfig');
+        });
+
+        it.each(['libs/infra/src/index.ts', 'libs/infra/README.md'])(
+            'should leave no stray blank lines from the AppConfig blocks in %s when off',
+            async file => {
+                await presetGenerator(tree, { ...options, example, appConfig: false });
+
+                expect(tree.read(file, 'utf-8')).not.toMatch(/\n\s*\n\s*\n/);
+            }
+        );
+
+        it('should generate the shared AppConfig construct and its tests when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            APP_CONFIG_FILES.forEach(file => expect(tree.exists(file)).toBe(true));
+        });
+
+        it('should create the AppConfig application and instant strategy in SharedInfraStack', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            const appConfig = tree.read('libs/infra/src/app-config.ts', 'utf-8');
+            expect(appConfig).toContain('new Application(');
+            expect(appConfig).toContain('new DeploymentStrategy(');
+
+            const infraIndex = tree.read('libs/infra/src/index.ts', 'utf-8');
+            expect(infraIndex).toContain("new SharedAppConfig(this, 'AppConfig')");
+        });
+
+        it.each(['appConfigApplicationId', 'appConfigInstantStrategyId'])(
+            'should pass %s to service stacks through the shared props',
+            async prop => {
+                await presetGenerator(tree, { ...options, example, appConfig: true });
+
+                const infraIndex = tree.read('libs/infra/src/index.ts', 'utf-8') ?? '';
+                const [, propsInterface] =
+                    infraIndex.match(/interface SharedInfraProps \{([^}]*)\}/) ?? [];
+                const [, getProps] = infraIndex.match(/getProps\(\)[^{]*\{([^}]*)\}/) ?? [];
+                expect(propsInterface).toContain(`${prop}: string`);
+                expect(getProps).toContain(`${prop}:`);
+            }
+        );
+
+        it.each([
+            'Runtime Configuration (AppConfig)',
+            'Where Values Belong',
+            'Do not rename',
+            'AppConfig.AllAtOnce',
+            'Alarm-driven rollback',
+        ])('should document "%s" in the infra README when on', async heading => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            expect(tree.read('libs/infra/README.md', 'utf-8')).toContain(heading);
         });
     });
 

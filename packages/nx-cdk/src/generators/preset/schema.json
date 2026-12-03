@@ -38,6 +38,12 @@
             "description": "Generate example code with sample resources",
             "default": false,
             "x-prompt": "Would you like to generate example code with sample resources?"
+        },
+        "appConfig": {
+            "type": "boolean",
+            "description": "Generate an AWS AppConfig application for runtime configuration and feature flags",
+            "default": false,
+            "x-prompt": "Would you like to use AWS AppConfig for runtime configuration and feature flags?"
         }
     },
     "required": ["name"]

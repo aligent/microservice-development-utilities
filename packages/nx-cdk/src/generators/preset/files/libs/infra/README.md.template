@@ -10,6 +10,11 @@ This library exports a `SharedInfraStack` that manages shared infrastructure res
 
 This `SharedInfraStack` provides:
 
+<%_ if (appConfig) { _%>
+- **AppConfig Application**: The stage's AWS AppConfig Application (`appConfigApplicationId`), see [Runtime Configuration (AppConfig)](#runtime-configuration-appconfig)
+- **AppConfig instant deployment strategy**: `<prefix>-instant` (`appConfigInstantStrategyId`)
+
+<%_ } _%>
 <!-- List your shared resources here. For example:
 - **eCommerce Base URL**: Set per stage in `src/config.ts` (`ECOMMERCE_CONFIGURATIONS`)
 - **eCommerce Credentials**: Managed secret for API authentication (`{applicationName}/e-commerce-credentials`)
@@ -67,6 +72,39 @@ this.eCommerceBaseUrl = baseUrl;
 `getStageConfig` fails synth if the stage has no entry, or if any value is still `TODO`. Use `TODO` for values you don't know yet - it can't be deployed by accident.
 
 Secrets (API keys, tokens, passwords) never go in `src/config.ts`. Create them as Secrets Manager secrets in `SharedInfraStack`, pass the `Secret` to services, and grant read access to the functions that need it.
+<%_ if (appConfig) { _%>
+
+### Runtime Configuration (AppConfig)
+
+`SharedInfraStack` creates one AWS AppConfig Application per stage (`src/app-config.ts`) and passes its ID to service stacks as `appConfigApplicationId`. Each service creates its own Environment and configuration profiles under it, so one service's deployment never blocks another's.
+
+CDK creates the resources and the first value of each profile. After that, operators own the values: a change in the AppConfig console is a new hosted configuration version followed by a deployment, and running Lambdas pick it up after the strategy's duration plus the extension's poll interval (45 seconds by default), without a CDK deploy.
+
+#### Deployment Strategies
+
+AppConfig allows one deployment per Environment at a time, and an Environment stays busy for the whole rollout plus the final bake time. Another deployment to the same Environment, even of a different profile, fails with a conflict until it is ready again.
+
+- **`<prefix>-instant`** (`appConfigInstantStrategyId`): the one custom strategy, created in `SharedInfraStack`. It deploys to every target at once with no bake time, so the Environment is ready again straight away. Initial values are deployed with it, and operators can choose it in the console, for example to flip a flag soon after another change. Strategies are account-level and the resource prefix aspect does not rename them, so its name carries the prefix explicitly.
+- **Predefined strategies** (`AppConfig.Linear50PercentEvery30Seconds`, `AppConfig.Canary10Percent20Minutes`, ...): choose one of these in the console for a gradual production rollout that limits the blast radius of a bad value. `AppConfig.AllAtOnce` also deploys at once, but its 10 minute final bake keeps the Environment busy and blocks every other deployment in it for that time.
+
+Reference any other strategy by its predefined ID rather than creating more custom strategies.
+
+#### Where Values Belong
+
+| Kind of value | Where | Why |
+| --- | --- | --- |
+| Needs review, deploy and test ceremony (base URLs, store IDs) | `src/config.ts` | Every change is reviewed in a PR and deployed through the pipeline |
+| Changed by operators at runtime, or needs a staged rollout (feature flags, throttles, allow and block lists, log levels) | AppConfig | Changes without a deploy, validated and rolled out by a deployment strategy |
+| Secrets (API keys, tokens, passwords) | Secrets Manager | AppConfig deploys a snapshot, so a rotated secret would need a new AppConfig deployment |
+
+#### Do not rename the Application
+
+The Application's construct ids (`AppConfig` in `SharedInfraStack` and `Application` in `src/app-config.ts`) are pinned. Renaming either replaces the Application, which replaces every service's Environment and profiles and discards the values operators have set. Service stacks import the Application ID as a CloudFormation export, so a replacement also fails while they still use the old one. The generated `src/index.spec.ts` fails if the Application's logical ID changes.
+
+#### Alarm-driven rollback
+
+AppConfig can roll a deployment back automatically when a CloudWatch alarm fires during the rollout. It is not set up by default: an alarm on a service's own Lambda metrics risks a circular dependency between the alarm and the Lambda that reads the Environment, and an alarm on a low-traffic Lambda sits in the insufficient-data state and triggers rollbacks. Add monitors to a service's Environment as a follow-up once the service has an alarm with enough traffic to be meaningful.
+<%_ } _%>
 
 ## Technical Decisions
 

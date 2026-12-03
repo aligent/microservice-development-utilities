@@ -2,6 +2,9 @@ import type { StackProps } from 'aws-cdk-lib';
 import { Stack, Stage, Tags } from 'aws-cdk-lib';
 import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
 import type { Construct } from 'constructs';
+<%_ if (appConfig) { _%>
+import { SharedAppConfig } from './app-config';
+<%_ } _%>
 import { EXAMPLE_CONFIGURATIONS, getStageConfig } from './config';
 
 export interface SharedInfraProps {
@@ -9,11 +12,19 @@ export interface SharedInfraProps {
     exampleBaseUrl: string;
     // Secrets
     secretExample: Secret;
+<%_ if (appConfig) { _%>
+    // AppConfig (see ./app-config)
+    appConfigApplicationId: string;
+    appConfigInstantStrategyId: string;
+<%_ } _%>
 }
 
 export class SharedInfraStack extends Stack {
     readonly exampleBaseUrl: string;
     readonly secretExample: Secret;
+<%_ if (appConfig) { _%>
+    readonly appConfig: SharedAppConfig;
+<%_ } _%>
 
     constructor(scope: Construct, id: string, props?: StackProps) {
         super(scope, id, props);
@@ -40,12 +51,21 @@ export class SharedInfraStack extends Stack {
                 generateStringKey: '_generatedKey',
             },
         });
+<%_ if (appConfig) { _%>
+
+        // Pinned construct id, see "Do not rename the Application" in the README
+        this.appConfig = new SharedAppConfig(this, 'AppConfig');
+<%_ } _%>
     }
 
     getProps(): SharedInfraProps {
         return {
             exampleBaseUrl: this.exampleBaseUrl,
             secretExample: this.secretExample,
+<%_ if (appConfig) { _%>
+            appConfigApplicationId: this.appConfig.applicationId,
+            appConfigInstantStrategyId: this.appConfig.instantStrategyId,
+<%_ } _%>
         };
     }
 }

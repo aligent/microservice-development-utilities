@@ -22,10 +22,12 @@ npx create-nx-workspace@latest --preset=@aligent/nx-cdk
 
 #### Options
 
-| Option        | Type   | Required | Default   | Description                                                                      |
-| ------------- | ------ | -------- | --------- | -------------------------------------------------------------------------------- |
-| `name`        | string | Yes      | -         | The name of the project/application (alphanumeric and dashes only)               |
-| `nodeVersion` | string | No       | `24.11.0` | The target Node.js version for the project (must be valid semver, e.g., 22.10.0) |
+| Option        | Type    | Required | Default   | Description                                                                       |
+| ------------- | ------- | -------- | --------- | --------------------------------------------------------------------------------- |
+| `name`        | string  | Yes      | -         | The name of the project/application (alphanumeric and dashes only)                |
+| `nodeVersion` | string  | No       | `24.11.0` | The target Node.js version for the project (must be valid semver, e.g., 22.10.0)  |
+| `example`     | boolean | No       | `false`   | Generate example code with sample resources                                       |
+| `appConfig`   | boolean | No       | `false`   | Generate an AWS AppConfig Application for runtime configuration and feature flags |
 
 #### Post-generation setup
 
@@ -61,6 +63,10 @@ The preset generator scaffolds:
   - `src/index.ts` - `SharedInfraStack`, which creates resources shared by every service and passes them to service stacks through `SharedInfraProps`
   - `src/config.ts` - Non-secret, per-stage configuration (plain strings instead of SSM parameters) and the `getStageConfig` helper, which fails synth if a stage is missing or a value is still `TODO`
   - `README.md` - How to add stage config and secrets
+  - With `appConfig`:
+    - `src/app-config.ts` - `SharedAppConfig`, which creates the stage's AppConfig Application and one instant (no bake) deployment strategy. `SharedInfraProps` passes their IDs to service stacks as `appConfigApplicationId` and `appConfigInstantStrategyId`
+    - `src/index.spec.ts` and `vite.config.mjs` - CDK template assertions for `SharedInfraStack`, including the Application and strategy, run by the workspace's `yarn test`
+    - The README also covers deployment strategies and which values belong in `src/config.ts`, AppConfig or Secrets Manager
 
 ### Service Generator
 
