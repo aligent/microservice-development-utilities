@@ -35,6 +35,12 @@ async function settle(promise: Promise<unknown>): Promise<unknown> {
     return outcome;
 }
 
+const putRequests = (count: number, prefix = 'item') =>
+    Array.from({ length: count }, (_, i) => ({ PutRequest: { Item: { pk: `${prefix}-${i}` } } }));
+
+const keys = (count: number, prefix = 'key') =>
+    Array.from({ length: count }, (_, i) => ({ pk: `${prefix}-${i}` }));
+
 const buildService = () =>
     new DynamoDBService({ client: DynamoDBDocumentClient.from(new DynamoDBClient({})) });
 
@@ -66,6 +72,240 @@ describe('DynamoDBService', () => {
 
             expect(result.UnprocessedItems).toBeUndefined();
             expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
+        });
+
+        it('sends exactly 25 writes in a single call', async () => {
+            ddbMock.on(BatchWriteCommand).resolves({});
+            const service = buildService();
+
+            await service.batchWrite({ RequestItems: { [TableName]: putRequests(25) } });
+
+            expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
+        });
+
+        it('splits 26 writes into a chunk of 25 and a chunk of 1, in order', async () => {
+            ddbMock.on(BatchWriteCommand).resolves({});
+            const service = buildService();
+
+            await service.batchWrite({ RequestItems: { [TableName]: putRequests(26) } });
+
+            const calls = ddbMock.commandCalls(BatchWriteCommand);
+            expect(calls).toHaveLength(2);
+            expect(calls[0]?.args[0].input.RequestItems?.[TableName]).toEqual(putRequests(25));
+            expect(calls[1]?.args[0].input.RequestItems?.[TableName]).toEqual([
+                { PutRequest: { Item: { pk: 'item-25' } } },
+            ]);
+        });
+
+        it('counts the 25-write limit across all tables and regroups each chunk by table', async () => {
+            ddbMock.on(BatchWriteCommand).resolves({});
+            const service = buildService();
+
+            await service.batchWrite({
+                RequestItems: { a: putRequests(20, 'a'), b: putRequests(10, 'b') },
+            });
+
+            const calls = ddbMock.commandCalls(BatchWriteCommand);
+            expect(calls).toHaveLength(2);
+            expect(calls[0]?.args[0].input.RequestItems).toEqual({
+                a: putRequests(20, 'a'),
+                b: putRequests(5, 'b'),
+            });
+            expect(calls[1]?.args[0].input.RequestItems).toEqual({
+                b: putRequests(10, 'b').slice(5),
+            });
+        });
+
+        it('retries unprocessed writes within their own chunk only', async () => {
+            const stuck = putRequests(26).filter((_, i) => i === 3 || i === 7);
+            ddbMock
+                .on(BatchWriteCommand)
+                .resolvesOnce({ UnprocessedItems: { [TableName]: stuck } })
+                .resolves({});
+            const service = buildService();
+
+            const promise = service.batchWrite({ RequestItems: { [TableName]: putRequests(26) } });
+            await vi.runAllTimersAsync();
+            await promise;
+
+            const calls = ddbMock.commandCalls(BatchWriteCommand);
+            expect(calls.map(call => call.args[0].input.RequestItems?.[TableName])).toEqual([
+                putRequests(25),
+                stuck,
+                putRequests(26).slice(25),
+            ]);
+        });
+
+        it('attempts every chunk, then throws one BatchOperationError naming original positions', async () => {
+            const writes = putRequests(30);
+            const stuck = [writes[3], writes[7]];
+            ddbMock
+                .on(BatchWriteCommand)
+                .callsFake((input: { RequestItems: Record<string, unknown[]> }) =>
+                    input.RequestItems[TableName]?.includes(writes[3])
+                        ? { UnprocessedItems: { [TableName]: stuck } }
+                        : {}
+                );
+            const service = buildService();
+
+            const error = await settle(
+                service.batchWrite({ RequestItems: { [TableName]: writes } })
+            );
+
+            expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(6);
+            expect(error).toBeInstanceOf(BatchOperationError);
+            const { failed, results } = error as BatchOperationError<BatchWriteCommandOutput>;
+            expect(failed).toEqual([
+                { id: `${TableName}[3]`, code: 'UnprocessedItems', message: UNPROCESSED_MESSAGE },
+                { id: `${TableName}[7]`, code: 'UnprocessedItems', message: UNPROCESSED_MESSAGE },
+            ]);
+            expect(results).toHaveLength(1);
+        });
+
+        it('carries every still-unprocessed write across chunks in the single result', async () => {
+            const writes = putRequests(30);
+            const stuck = [writes[3], writes[27]];
+            ddbMock
+                .on(BatchWriteCommand)
+                .callsFake((input: { RequestItems: Record<string, unknown[]> }) => {
+                    const sent = input.RequestItems[TableName] ?? [];
+                    return {
+                        UnprocessedItems: { [TableName]: stuck.filter(w => sent.includes(w)) },
+                    };
+                });
+            const service = buildService();
+
+            const error = await settle(
+                service.batchWrite({ RequestItems: { [TableName]: writes } })
+            );
+
+            const { failed, results } = error as BatchOperationError<BatchWriteCommandOutput>;
+            expect(failed.map(({ id }) => id)).toEqual([`${TableName}[3]`, `${TableName}[27]`]);
+            expect(results).toHaveLength(1);
+            expect(results[0]?.UnprocessedItems).toEqual({ [TableName]: stuck });
+        });
+
+        it('merges consumed capacity and collection metrics across chunks', async () => {
+            ddbMock
+                .on(BatchWriteCommand)
+                .resolvesOnce({
+                    ConsumedCapacity: [{ TableName: 'a', CapacityUnits: 25 }],
+                    ItemCollectionMetrics: { a: [{ SizeEstimateRangeGB: [0, 1] }] },
+                })
+                .resolves({
+                    ConsumedCapacity: [{ TableName: 'b', CapacityUnits: 5 }],
+                    ItemCollectionMetrics: {
+                        a: [{ SizeEstimateRangeGB: [1, 2] }],
+                        b: [{ SizeEstimateRangeGB: [0, 1] }],
+                    },
+                });
+            const service = buildService();
+
+            const result = await service.batchWrite({
+                RequestItems: { a: putRequests(25, 'a'), b: putRequests(5, 'b') },
+            });
+
+            expect(result.ConsumedCapacity).toEqual([
+                { TableName: 'a', CapacityUnits: 25 },
+                { TableName: 'b', CapacityUnits: 5 },
+            ]);
+            expect(result.ItemCollectionMetrics).toEqual({
+                a: [{ SizeEstimateRangeGB: [0, 1] }, { SizeEstimateRangeGB: [1, 2] }],
+                b: [{ SizeEstimateRangeGB: [0, 1] }],
+            });
+            expect(result.UnprocessedItems).toBeUndefined();
+        });
+
+        it('makes no SDK call and returns an empty output for empty input', async () => {
+            const service = buildService();
+
+            const result = await service.batchWrite({ RequestItems: { [TableName]: [] } });
+
+            expect(result).toEqual({ $metadata: {}, UnprocessedItems: {} });
+            expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(0);
+        });
+
+        it('propagates a request-level error immediately without sending later chunks', async () => {
+            const failure = new Error('ThrottlingException');
+            ddbMock.on(BatchWriteCommand).rejectsOnce(failure).resolves({});
+            const service = buildService();
+
+            await expect(
+                service.batchWrite({ RequestItems: { [TableName]: putRequests(30) } })
+            ).rejects.toBe(failure);
+
+            expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(1);
+        });
+
+        it('reports failures by position in each table as passed, even when members were undefined', async () => {
+            const aWrites = [
+                { PutRequest: { Item: { pk: 'a-0' } } },
+                { PutRequest: { Item: { pk: 'a-1', note: undefined } } },
+            ];
+            const bWrites = [{ DeleteRequest: { Key: { pk: 'b-0' } } }];
+            ddbMock.on(BatchWriteCommand).resolves({
+                UnprocessedItems: {
+                    b: bWrites,
+                    a: [{ PutRequest: { Item: { pk: 'a-1' } } }],
+                },
+            });
+            const service = buildService();
+
+            const error = await settle(
+                service.batchWrite({ RequestItems: { a: aWrites, b: bWrites } })
+            );
+
+            const { failed } = error as BatchOperationError;
+            expect(failed.map(({ id }) => id)).toEqual(['a[1]', 'b[0]']);
+        });
+
+        it('retries an unprocessed write that matches nothing sent exactly as returned', async () => {
+            const sent = [
+                { PutRequest: { Item: { pk: 'a-0' } } },
+                { PutRequest: { Item: { pk: 'a-1' } } },
+            ];
+            const returned = { PutRequest: { Item: { pk: 'a-1', reshaped: true } } };
+            ddbMock
+                .on(BatchWriteCommand)
+                .resolvesOnce({ UnprocessedItems: { [TableName]: [returned] } })
+                .resolves({});
+            const service = buildService();
+
+            const promise = service.batchWrite({ RequestItems: { [TableName]: sent } });
+            await vi.runAllTimersAsync();
+            await promise;
+
+            const calls = ddbMock.commandCalls(BatchWriteCommand);
+            expect(calls.map(call => call.args[0].input.RequestItems?.[TableName])).toEqual([
+                sent,
+                [returned],
+            ]);
+        });
+
+        it('counts an unmatched unprocessed write as a failure with an unknown position', async () => {
+            const sent = [
+                { PutRequest: { Item: { pk: 'a-0' } } },
+                { PutRequest: { Item: { pk: 'a-1' } } },
+            ];
+            const returned = { PutRequest: { Item: { pk: 'a-1', reshaped: true } } };
+            ddbMock
+                .on(BatchWriteCommand)
+                .resolves({ UnprocessedItems: { [TableName]: [returned] } });
+            const service = buildService();
+
+            const error = await settle(service.batchWrite({ RequestItems: { [TableName]: sent } }));
+
+            const { failed, results } = error as BatchOperationError<BatchWriteCommandOutput>;
+            expect(failed).toEqual([
+                { id: `${TableName}[?]`, code: 'UnprocessedItems', message: UNPROCESSED_MESSAGE },
+            ]);
+            expect(results[0]?.UnprocessedItems).toEqual({ [TableName]: [returned] });
+            const sentRequests = ddbMock
+                .commandCalls(BatchWriteCommand)
+                .flatMap(call => call.args[0].input.RequestItems?.[TableName] ?? []);
+            expect(
+                sentRequests.filter(request => request.PutRequest?.Item?.['pk'] === 'a-0')
+            ).toHaveLength(1);
         });
 
         it('treats an unprocessed table with no writes left as done', async () => {
@@ -233,6 +473,225 @@ describe('DynamoDBService', () => {
             expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(1);
         });
 
+        it('sends exactly 100 keys in a single call', async () => {
+            ddbMock.on(BatchGetCommand).resolves({});
+            const service = buildService();
+
+            await service.batchGet({ RequestItems: { [TableName]: { Keys: keys(100) } } });
+
+            expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(1);
+        });
+
+        it('splits 101 keys into a chunk of 100 and a chunk of 1, in order', async () => {
+            ddbMock.on(BatchGetCommand).resolves({});
+            const service = buildService();
+
+            await service.batchGet({ RequestItems: { [TableName]: { Keys: keys(101) } } });
+
+            const calls = ddbMock.commandCalls(BatchGetCommand);
+            expect(calls).toHaveLength(2);
+            expect(calls[0]?.args[0].input.RequestItems).toEqual({
+                [TableName]: { Keys: keys(100) },
+            });
+            expect(calls[1]?.args[0].input.RequestItems).toEqual({
+                [TableName]: { Keys: [{ pk: 'key-100' }] },
+            });
+        });
+
+        it('counts the 100-key limit across all tables', async () => {
+            ddbMock.on(BatchGetCommand).resolves({});
+            const service = buildService();
+
+            await service.batchGet({
+                RequestItems: { a: { Keys: keys(60, 'a') }, b: { Keys: keys(60, 'b') } },
+            });
+
+            const calls = ddbMock.commandCalls(BatchGetCommand);
+            expect(calls).toHaveLength(2);
+            expect(calls[0]?.args[0].input.RequestItems).toEqual({
+                a: { Keys: keys(60, 'a') },
+                b: { Keys: keys(40, 'b') },
+            });
+            expect(calls[1]?.args[0].input.RequestItems).toEqual({
+                b: { Keys: keys(60, 'b').slice(40) },
+            });
+        });
+
+        it('preserves each table options on every chunk that contains it', async () => {
+            ddbMock.on(BatchGetCommand).resolves({});
+            const service = buildService();
+            const options = {
+                ProjectionExpression: '#n',
+                ExpressionAttributeNames: { '#n': 'name' },
+                ConsistentRead: true,
+            };
+
+            await service.batchGet({
+                RequestItems: {
+                    a: { Keys: keys(80, 'a'), ...options },
+                    b: { Keys: keys(40, 'b'), ConsistentRead: false },
+                },
+            });
+
+            const [first, second] = ddbMock.commandCalls(BatchGetCommand);
+            expect(first?.args[0].input.RequestItems).toEqual({
+                a: { Keys: keys(80, 'a'), ...options },
+                b: { Keys: keys(20, 'b'), ConsistentRead: false },
+            });
+            expect(second?.args[0].input.RequestItems).toEqual({
+                b: { Keys: keys(40, 'b').slice(20), ConsistentRead: false },
+            });
+        });
+
+        it('retries unprocessed keys within their own chunk only', async () => {
+            const stuck = keys(101).filter((_, i) => i === 3);
+            ddbMock
+                .on(BatchGetCommand)
+                .resolvesOnce({ UnprocessedKeys: { [TableName]: { Keys: stuck } } })
+                .resolves({});
+            const service = buildService();
+
+            const promise = service.batchGet({
+                RequestItems: { [TableName]: { Keys: keys(101) } },
+            });
+            await vi.runAllTimersAsync();
+            await promise;
+
+            const calls = ddbMock.commandCalls(BatchGetCommand);
+            expect(calls.map(call => call.args[0].input.RequestItems?.[TableName]?.Keys)).toEqual([
+                keys(100),
+                stuck,
+                keys(101).slice(100),
+            ]);
+        });
+
+        it('merges Responses and consumed capacity across chunks', async () => {
+            ddbMock
+                .on(BatchGetCommand)
+                .resolvesOnce({
+                    Responses: { a: [{ pk: 'a-0' }] },
+                    ConsumedCapacity: [{ TableName: 'a', CapacityUnits: 50 }],
+                })
+                .resolves({
+                    Responses: { a: [{ pk: 'a-1' }], b: [{ pk: 'b-0' }] },
+                    ConsumedCapacity: [{ TableName: 'b', CapacityUnits: 1 }],
+                });
+            const service = buildService();
+
+            const result = await service.batchGet({
+                RequestItems: { a: { Keys: keys(100, 'a') }, b: { Keys: keys(1, 'b') } },
+            });
+
+            expect(result.Responses).toEqual({
+                a: [{ pk: 'a-0' }, { pk: 'a-1' }],
+                b: [{ pk: 'b-0' }],
+            });
+            expect(result.ConsumedCapacity).toEqual([
+                { TableName: 'a', CapacityUnits: 50 },
+                { TableName: 'b', CapacityUnits: 1 },
+            ]);
+        });
+
+        it('attempts every chunk, then throws one BatchOperationError with a single aggregated result', async () => {
+            const allKeys = keys(150);
+            const stuck = [allKeys[3], allKeys[120]];
+            ddbMock
+                .on(BatchGetCommand)
+                .callsFake((input: { RequestItems: Record<string, { Keys: unknown[] }> }) => {
+                    const sent = input.RequestItems[TableName]?.Keys ?? [];
+                    const pending: unknown[] = stuck.filter(key => sent.includes(key));
+                    return {
+                        Responses: {
+                            [TableName]: sent.filter(key => !pending.includes(key)),
+                        },
+                        UnprocessedKeys: { [TableName]: { Keys: pending } },
+                    };
+                });
+            const service = buildService();
+
+            const error = await settle(
+                service.batchGet({
+                    RequestItems: { [TableName]: { Keys: allKeys, ConsistentRead: true } },
+                })
+            );
+
+            expect(error).toBeInstanceOf(BatchOperationError);
+            const { failed, results } = error as BatchOperationError<BatchGetCommandOutput>;
+            expect(failed.map(({ id }) => id)).toEqual([`${TableName}[3]`, `${TableName}[120]`]);
+            expect(results).toHaveLength(1);
+            expect(results[0]?.Responses?.[TableName]).toHaveLength(148);
+            expect(results[0]?.UnprocessedKeys).toEqual({
+                [TableName]: { Keys: stuck, ConsistentRead: true },
+            });
+        });
+
+        it('makes no SDK call and returns an empty output for empty input', async () => {
+            const service = buildService();
+
+            const result = await service.batchGet({ RequestItems: { [TableName]: { Keys: [] } } });
+
+            expect(result).toEqual({ $metadata: {}, Responses: {}, UnprocessedKeys: {} });
+            expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(0);
+        });
+
+        it('propagates a request-level error immediately without sending later chunks', async () => {
+            const failure = new Error('ThrottlingException');
+            ddbMock.on(BatchGetCommand).rejectsOnce(failure).resolves({});
+            const service = buildService();
+
+            await expect(
+                service.batchGet({ RequestItems: { [TableName]: { Keys: keys(150) } } })
+            ).rejects.toBe(failure);
+
+            expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(1);
+        });
+
+        it('retries an unprocessed key that matches nothing sent exactly as returned', async () => {
+            const sent = [{ pk: 'k-0' }, { pk: 'k-1' }];
+            const returned = { pk: 'k-1', reshaped: true };
+            ddbMock
+                .on(BatchGetCommand)
+                .resolvesOnce({
+                    Responses: { [TableName]: [{ pk: 'k-0' }] },
+                    UnprocessedKeys: { [TableName]: { Keys: [returned] } },
+                })
+                .resolves({ Responses: { [TableName]: [{ pk: 'k-1' }] } });
+            const service = buildService();
+
+            const promise = service.batchGet({
+                RequestItems: { [TableName]: { Keys: sent, ConsistentRead: true } },
+            });
+            await vi.runAllTimersAsync();
+            const result = await promise;
+
+            const calls = ddbMock.commandCalls(BatchGetCommand);
+            expect(calls.map(call => call.args[0].input.RequestItems)).toEqual([
+                { [TableName]: { Keys: sent, ConsistentRead: true } },
+                { [TableName]: { Keys: [returned], ConsistentRead: true } },
+            ]);
+            expect(result.Responses).toEqual({ [TableName]: [{ pk: 'k-0' }, { pk: 'k-1' }] });
+        });
+
+        it('counts an unmatched unprocessed key as a failure with an unknown position', async () => {
+            const returned = { pk: 'k-1', reshaped: true };
+            ddbMock.on(BatchGetCommand).resolves({
+                UnprocessedKeys: { [TableName]: { Keys: [returned] } },
+            });
+            const service = buildService();
+
+            const error = await settle(
+                service.batchGet({
+                    RequestItems: { [TableName]: { Keys: [{ pk: 'k-0' }, { pk: 'k-1' }] } },
+                })
+            );
+
+            const { failed, results } = error as BatchOperationError<BatchGetCommandOutput>;
+            expect(failed).toEqual([
+                { id: `${TableName}[?]`, code: 'UnprocessedKeys', message: UNPROCESSED_MESSAGE },
+            ]);
+            expect(results[0]?.UnprocessedKeys).toEqual({ [TableName]: { Keys: [returned] } });
+        });
+
         it('treats an unprocessed table with no keys left as done', async () => {
             ddbMock.on(BatchGetCommand).resolves({
                 Responses: { [TableName]: [{ pk: 'a' }] },
@@ -298,7 +757,7 @@ describe('DynamoDBService', () => {
             expect(error).toBeInstanceOf(BatchOperationError);
             const { failed, results } = error as BatchOperationError<BatchGetCommandOutput>;
             expect(failed).toEqual([
-                { id: `${TableName}[0]`, code: 'UnprocessedKeys', message: UNPROCESSED_MESSAGE },
+                { id: `${TableName}[2]`, code: 'UnprocessedKeys', message: UNPROCESSED_MESSAGE },
             ]);
             expect(results).toHaveLength(1);
             expect(results[0]?.UnprocessedKeys).toEqual({ [TableName]: { Keys: [{ pk: 'c' }] } });
