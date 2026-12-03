@@ -25,7 +25,7 @@ Services deployment are managed by the main [CDK Application](./application/READ
 ├── services/                 # Microservices workspace
 │
 ├── nx.json                   # Nx monorepo configuration
-├── vite.config.base.mjs      # Base Vitest configuration
+├── vite.config.base.mjs      # Base Vite/Vitest configuration
 └── eslint.config.mjs         # ESLint configuration
 ```
 

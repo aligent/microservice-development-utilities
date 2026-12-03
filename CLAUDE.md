@@ -59,6 +59,10 @@ yarn nx g @tools/generators:package
   }
   ```
 
+### Generated Lambda handler code
+
+- **Don't pass `serviceName` (or other env-driven settings) to Powertools constructors in scaffolds.** Powertools reads them from env vars such as `POWERTOOLS_SERVICE_NAME`, so a sample handler uses a bare `new Logger()`. Hardcoding the value in a template duplicates config and drifts from what the deployment sets.
+
 ### Adobe App Builder action code
 
 - **Never import the umbrella `@adobe/aio-sdk`.** It re-exports every sub-SDK (Files, State, Events, Target, Analytics, …) so the action bundle inflates with code it doesn't use. Import the targeted lib instead:

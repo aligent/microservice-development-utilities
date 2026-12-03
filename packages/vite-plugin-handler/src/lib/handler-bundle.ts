@@ -12,6 +12,13 @@ import {
     type ViteBuilder,
 } from 'vite';
 import { resolveShims, type ConditionalShim } from './shim.js';
+import {
+    appendLoggerPatch,
+    isPowertoolsLoggerModule,
+    loadVirtualEntry,
+    resolveVirtualEntryId,
+    toVirtualEntryId,
+} from './step-function-entry.js';
 
 export interface HandlerBundleOptions {
     /** Max concurrent environment builds (default: Infinity) */
@@ -27,6 +34,9 @@ export interface HandlerBundleOptions {
     /** Suppress noisy per-module/per-chunk build output for handler environments,
      *  keeping only the build-start, build-summary, and size/gzip lines (default: true) */
     quiet?: boolean;
+    /** Add `stepFunctionExecutionId` and `rootStepFunctionExecutionId` from the Lambda
+     *  ClientContext to every Powertools Logger line written during an invocation (default: false) */
+    stepFunctionExecutionId?: boolean;
 }
 
 const ENV_PREFIX = 'handler';
@@ -57,6 +67,13 @@ function createQuietLogger(base: Logger): Logger {
     };
 }
 
+interface HandlerEnvironments {
+    environments: Record<string, EnvironmentOptions>;
+    /** Handler path relative to the handlers directory → absolute handler path.
+     *  The allowlist of IDs the virtual entry module will load. */
+    entries: Map<string, string>;
+}
+
 /**
  * Creates a Vite environment configuration for each handler file, producing
  * an ESM bundle per handler under `dist/<entryName>/index.mjs`.
@@ -64,7 +81,7 @@ function createQuietLogger(base: Logger): Logger {
 function buildHandlerEnvironments(
     handlersDir: string,
     options: HandlerBundleOptions
-): Record<string, EnvironmentOptions> | undefined {
+): HandlerEnvironments | undefined {
     const handlers = globSync(`${handlersDir}/**/*.ts`);
     if (!handlers.length) {
         return undefined;
@@ -78,8 +95,10 @@ function buildHandlerEnvironments(
     ];
 
     const environments: Record<string, EnvironmentOptions> = {};
+    const entries = new Map<string, string>();
     for (const handler of handlers) {
         const bundledPath = handler.replace(`${handlersDir}/`, '');
+        entries.set(bundledPath, handler);
         const entryName = bundledPath.replace(extname(bundledPath), '');
         const envName = `${ENV_PREFIX}_${entryName.replace(/[^a-zA-Z0-9$_]/g, '_')}`;
 
@@ -94,7 +113,11 @@ function buildHandlerEnvironments(
                 // CLI --mode flag (Lambda builds always use `vite build`).
                 sourcemap: process.env['NODE_ENV'] !== 'production',
                 rolldownOptions: {
-                    input: { index: handler },
+                    input: {
+                        index: options.stepFunctionExecutionId
+                            ? toVirtualEntryId(bundledPath)
+                            : handler,
+                    },
                     moduleTypes: { ...options.moduleTypes },
                     checks: { pluginTimings: false },
                     external,
@@ -109,7 +132,7 @@ function buildHandlerEnvironments(
         };
     }
 
-    return environments;
+    return { environments, entries };
 }
 
 /**
@@ -151,6 +174,8 @@ async function buildHandlersConcurrently(builder: ViteBuilder, concurrency: numb
  */
 export function handlerBundle(handlersPath: string, options: HandlerBundleOptions = {}): Plugin {
     const activeShims = resolveShims(options.shims);
+    /** Shared across hooks because `config` discovers the handlers but `load` must check virtual entry IDs against them */
+    let handlerEntries: Map<string, string> | undefined;
 
     return {
         name: 'handler-bundle',
@@ -168,12 +193,15 @@ export function handlerBundle(handlersPath: string, options: HandlerBundleOption
             const { concurrency = Infinity, quiet = true } = options;
 
             const handlersDir = resolve(root || process.cwd(), handlersPath);
-            const environments = buildHandlerEnvironments(handlersDir, options);
+            const handlerEnvironments = buildHandlerEnvironments(handlersDir, options);
 
-            if (!environments) {
+            if (!handlerEnvironments) {
                 console.warn(`[handler-bundle] No handler files found in: ${handlersDir}`);
                 return;
             }
+
+            const { environments, entries } = handlerEnvironments;
+            handlerEntries = entries;
 
             const quietLogger = createQuietLogger(customLogger ?? createLogger(logLevel));
 
@@ -185,6 +213,25 @@ export function handlerBundle(handlersPath: string, options: HandlerBundleOption
                         buildHandlersConcurrently(builder, concurrency),
                 },
             };
+        },
+        resolveId(id) {
+            return options.stepFunctionExecutionId ? resolveVirtualEntryId(id) : null;
+        },
+        load(id) {
+            return loadVirtualEntry(id, handlerEntries);
+        },
+        transform(code, id) {
+            if (!options.stepFunctionExecutionId || !isPowertoolsLoggerModule(id)) {
+                return null;
+            }
+
+            const patched = appendLoggerPatch(code);
+            if (patched === null) {
+                this.warn(
+                    `[handler-bundle] Unrecognised Powertools Logger module, step function execution IDs will not be logged: ${id}`
+                );
+            }
+            return patched;
         },
         renderChunk(code) {
             const matched = activeShims.filter(s => s.needles.some(n => code.includes(n)));
