@@ -1,6 +1,6 @@
 {
   "name": "@aligent/nx-openapi",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "type": "commonjs",
   "main": "./src/index.js",
   "typings": "./src/index.d.ts",
@@ -10,7 +10,7 @@
     "directory": "packages/nx-openapi"
   },
   "dependencies": {
-    "@nx/devkit": "23.2.0",
+    "@nx/devkit": "^24.1.0",
     "@redocly/openapi-core": "^2.76.0",
     "enquirer": "2.4.1",
     "openapi-typescript": "7.13.0",

@@ -40,7 +40,7 @@ try {
     if (error instanceof BatchOperationError) {
         // error.results — the raw SDK output of every chunk, including what succeeded
         //                 (empty for SSM, per-page deleted keys for S3 emptyBucket,
-        //                 the single last output for DynamoDB)
+        //                 a single output aggregated over every chunk for DynamoDB)
         // error.failed  — [{ id, code, message }] for every rejected entry
         const failedIds = new Set(error.failed.map(entry => entry.id));
         await retry(entries.filter(entry => failedIds.has(entry.Id)));
@@ -52,7 +52,7 @@ try {
 
 - `failed` carries only the entry identifier, error code and message — never message bodies, attributes or any other payload. For S3 the identifier is the object key; for SSM it is the parameter path.
 - `EventBridgeService.putEvents` and `SESService.sendBulkEmail` entries have no identifier of their own, so for those methods `id` is the entry's index in the `Entries` / `BulkEmailEntries` list you passed in, as a string.
-- DynamoDB batch entries have no identifier either, and the key or item is caller data that must stay out of `failed`, so `id` is `<table>[<index>]`, the position within that table's still-unprocessed list — see the DynamoDB section.
+- DynamoDB batch entries have no identifier either, and the key or item is caller data that must stay out of `failed`, so `id` is `<table>[<index>]`, the position within that table's list as you passed it, whichever chunk it travelled in (not a position in `results`) — see the DynamoDB section.
 - The error has a stable `name` of `'BatchOperationError'`. If both the CJS and ESM builds of this package can be loaded in one process, check `error.name` instead of `instanceof`.
 - A warning is logged with the failure count and error codes, and no payload, at every log level.
 - **Don't log the error object itself.** `results` is an enumerable property, and the Powertools logger serialises every enumerable property of an error it is given, so `logger.error('…', error)` (or `{ error }`) writes `results` to the log. For the DynamoDB batch methods that holds your keys, items and the items you fetched. Log `error.name`, `error.message` and `error.failed` instead, and read `error.results` only to retry or recover.
@@ -86,7 +86,14 @@ const body = await s3.getObjectBody({ Bucket: 'my-bucket', Key: 'file.txt' });
 const { LastModified } = await s3.headObject({ Bucket: 'my-bucket', Key: 'file.txt' });
 
 const keys = await s3.listObjects('my-bucket', 'prefix/');
-const items = await s3.getAllObjects<MyType>('my-bucket', 'prefix/');
+
+// Every object under a prefix as raw bytes — works for any content type.
+const objects = await s3.getAllObjects('my-bucket', 'prefix/'); // { key: string; body: Uint8Array }[]
+const csvText = new TextDecoder().decode(objects[0].body);
+
+// Every object under a prefix, decoded as UTF-8 and parsed as JSON.
+const items = await s3.getAllJsonObjects<MyType>('my-bucket', 'prefix/');
+const fastItems = await s3.getAllJsonObjects<MyType>('my-bucket', 'prefix/', { concurrency: 25 }); // default 10
 
 await s3.copyObject({ Bucket: 'dest', Key: 'dest-key', CopySource: 'src/src-key' });
 
@@ -109,7 +116,13 @@ await s3.deleteObjects('my-bucket', ['key1', 'key2']); // auto-chunked to 1000 k
 await s3.emptyBucket('my-bucket');                     // unversioned buckets only — see below
 ```
 
-`getJsonObject` and `getAllObjects` throw when an object body is not valid JSON. The error names the object (`s3://bucket/key`) and deliberately carries none of its content, unlike the native `SyntaxError`, which quotes a snippet of the input. `getAllObjects` stops at the first bad object.
+`getJsonObject` and `getAllJsonObjects` throw when an object body is not valid JSON. The error names the object (`s3://bucket/key`) and deliberately carries none of its content, unlike the native `SyntaxError`, which quotes a snippet of the input.
+
+`getAllObjects` and `getAllJsonObjects` fetch up to `concurrency` objects at a time (default 10; a positive integer, otherwise they throw a `RangeError` before making any request), one batch after another within each listed page. The first failed request or invalid JSON body rejects the call. Results keep listing order — page order, then key order — regardless of which download finishes first. Higher concurrency means more simultaneous connections and open response bodies, so raise it with care in memory-constrained Lambdas.
+
+`getAllObjects` does not decode anything, so it is safe for images, archives, CSV and JSON alike. Zero-byte objects, including the `prefix/` folder-marker keys some tools create, are returned with an empty `body`; filter on `body.length` if you do not want them. A response with no body at all is treated the same way. `getAllJsonObjects` instead skips objects with an empty body, and keeps one whose body is the JSON literal `null`.
+
+Both methods hold every object in memory until the call returns, which matters most for large binaries, so use them for prefixes that fit comfortably in memory. A streaming variant is a possible follow-up.
 
 `deleteObjects` and `emptyBucket` throw a `BatchOperationError` when S3 reports that it could not delete one or more keys — see "Batch semantics". `failed[].id` is the object key.
 
@@ -173,9 +186,11 @@ const { Attributes } = await ddb.updateItem<MyKey, { value: number }>({
 
 await ddb.deleteItem({ TableName: 'my-table', Key: { pk: 'abc' } });
 
-// batchWrite retries UnprocessedItems with jittered exponential backoff
-// (5 attempts, 200ms base) and throws a BatchOperationError if any remain
-// after the final attempt — see below.
+// batchWrite / batchGet auto-chunk at DynamoDB's 25 writes / 100 keys per call
+// (counted across all tables), so you can pass any number. Each chunk retries
+// its unprocessed entries with jittered exponential backoff (5 attempts, 200ms
+// base); if any remain after every chunk has been tried, a BatchOperationError
+// is thrown — see below.
 await ddb.batchWrite({
     RequestItems: {
         'my-table': [{ PutRequest: { Item: { pk: 'abc' } } }],
@@ -211,9 +226,9 @@ for await (const item of ddb.paginateItems<{ pk: string }>({
 
 `Limit` on `paginateItems` / `paginateScan` is applied by DynamoDB per request, and both methods walk every page until `LastEvaluatedKey` is exhausted. Passing `Limit: 10` therefore yields *every* matching item in pages of 10, not the first 10. Because both return an `AsyncGenerator`, `break` calls its `return()`, which unwinds the pagination and issues no further requests — that is how you bound the number of items. `Limit` is still the right knob for tuning per-request consumed capacity and page memory; it just doesn't stop the walk.
 
-`batchGet` is **not** generic — its `Responses` field is a multi-table record whose item shapes can differ per table, so no single generic can soundly describe it. Callers should narrow the result type at the call site. Like `batchWrite`, it retries non-empty `UnprocessedKeys` with jittered exponential backoff (5 attempts, 200ms base), merging `Responses` across attempts.
+`batchGet` is **not** generic — its `Responses` field is a multi-table record whose item shapes can differ per table, so no single generic can soundly describe it. Callers should narrow the result type at the call site. Both methods split your entries into chunks of at most 25 writes (`batchWrite`) or 100 keys (`batchGet`), counted across all tables, and send them one chunk at a time. Each chunk retries its non-empty `UnprocessedItems` / `UnprocessedKeys` with jittered exponential backoff (5 attempts, 200ms base). `batchGet` sends each table's options (`ProjectionExpression`, `ConsistentRead`, …) with every chunk containing that table, and returns one output with `Responses` merged per table across attempts and chunks. `batchWrite` returns one output with `ConsumedCapacity` and `ItemCollectionMetrics` gathered across chunks. Input that fits one chunk behaves exactly as before; empty input sends nothing and returns an empty output.
 
-When items or keys are still unprocessed after the final attempt, `batchGet` and `batchWrite` throw a `BatchOperationError` (see "Batch semantics") rather than a plain `Error`, so a caller that caught `Error` and matched the old `batchGet failed after 5 attempts` message must match on the error `name` instead. Nothing is lost: `error.results` holds one output, and its `UnprocessedKeys` / `UnprocessedItems` are exactly what is left to retry. For `batchGet` that output also carries the `Responses` merged across every attempt, so the items already retrieved are still available:
+When items or keys are still unprocessed after a chunk's final attempt, the remaining chunks are still sent, and then `batchGet` and `batchWrite` throw one `BatchOperationError` (see "Batch semantics") rather than a plain `Error`, so a caller that caught `Error` and matched the old `batchGet failed after 5 attempts` message must match on the error `name` instead. Nothing is lost: `error.results` holds one output aggregated over every chunk, and its `UnprocessedKeys` / `UnprocessedItems` are exactly what is left to retry across all of them. For `batchGet` that output also carries the `Responses` merged across every attempt and chunk, so the items already retrieved are still available:
 
 ```ts
 try {
@@ -227,7 +242,7 @@ try {
 }
 ```
 
-`failed` has one entry per pending key or item, with `code` `UnprocessedKeys` or `UnprocessedItems`. Because the key or item is your data and must stay out of the error message and logs, `failed[].id` is `<table>[<index>]`, the position within `results[0].UnprocessedKeys[table].Keys` (or `results[0].UnprocessedItems[table]`). `results` does carry that data, as it is what you asked for or sent, so don't log `results` or the error object itself: the Powertools logger serialises an error's enumerable properties, `results` included (see [Batch semantics](#batch-semantics)).
+`failed` has one entry per pending key or item, with `code` `UnprocessedKeys` or `UnprocessedItems`. Because the key or item is your data and must stay out of the error message and logs, `failed[].id` is `<table>[<index>]`, the position of the key or write within that table's list as you passed it, whichever chunk it travelled in. Use it to find the failed entries in your own input. **Do not use it to index into `results`**: `results[0].UnprocessedKeys[table].Keys` and `results[0].UnprocessedItems[table]` hold only the entries still pending, so their positions differ from the ids whenever anything else was processed. Those pending entries are in your order and ready to pass back as `RequestItems`, so retry from `results` and use the ids to find which of your inputs failed. In the rare case that DynamoDB reports an entry that matches nothing you sent, it is still retried and counted, and its id is `<table>[?]`; it is present in `results`. `results` does carry that data, as it is what you asked for or sent, so don't log `results` or the error object itself: the Powertools logger serialises an error's enumerable properties, `results` included (see [Batch semantics](#batch-semantics)).
 
 ## Secrets Manager
 
@@ -240,7 +255,34 @@ const raw = await secrets.getSecret('my-secret-name');
 const config = await secrets.getJsonSecret<MySecretShape>('my-secret-name');
 ```
 
-`getSecret` throws when the response has no `SecretString` (e.g. a binary-only secret). `getJsonSecret` additionally throws if the secret value is not valid JSON; that error names the secret and deliberately carries none of its value, unlike the native `SyntaxError`, which quotes a snippet of the input. `VersionId` / `VersionStage` aren't exposed — use `SecretsManagerClient` directly if you need version pinning.
+`getSecret` throws when the response has no `SecretString` (e.g. a binary-only secret). `getJsonSecret` additionally throws if the secret value is not valid JSON; that error names the secret and deliberately carries none of its value, unlike the native `SyntaxError`, which quotes a snippet of the input.
+
+`getJsonSecret<T>(secretId)` casts the parsed value to `T` without checking it. Pass a type guard as the second argument to verify the shape at runtime. The guard receives the parsed value, and the result is typed as the guarded shape. When it returns `false` the call throws `Secret '<id>' failed validation`, which names the secret and never includes any of its value. An error thrown by the guard itself propagates unchanged, so keep the value out of its message. A guard can wrap any schema library without this package depending on it:
+
+```ts
+interface Credentials {
+    user: string;
+    password: string;
+}
+
+const isCredentials = (value: unknown): value is Credentials =>
+    typeof value === 'object' &&
+    value !== null &&
+    'user' in value &&
+    typeof value.user === 'string' &&
+    'password' in value &&
+    typeof value.password === 'string';
+
+const creds = await secrets.getJsonSecret('my-secret-name', isCredentials);
+
+// With a schema library such as zod
+const fromSchema = await secrets.getJsonSecret(
+    'my-secret-name',
+    (v): v is Credentials => credentialsSchema.safeParse(v).success
+);
+```
+
+`VersionId` / `VersionStage` aren't exposed — use `SecretsManagerClient` directly if you need version pinning.
 
 ```ts
 // Write operations. Prefer IaC (CDK / Terraform) for secret lifecycle;
@@ -263,6 +305,16 @@ const executions = await sfn.listExecutions({
     stateMachineArn: 'arn:aws:states:us-east-1:0:stateMachine:my-sfn',
     statusFilter: 'RUNNING',
 });
+
+// Cheap overlap guard — a single request, no pagination.
+const isRunning = await sfn.hasRunningExecution('arn:aws:states:us-east-1:0:stateMachine:my-sfn');
+
+// Inside the state machine, exclude your own execution so it doesn't count
+// itself. Pass the ARN in from the state machine (`$$.Execution.Id`).
+const isAnotherRunning = await sfn.hasRunningExecution(
+    'arn:aws:states:us-east-1:0:stateMachine:my-sfn',
+    { excluding: event.executionArn }
+);
 
 const { executionArn } = await sfn.startExecution({
     stateMachineArn: 'arn:aws:states:us-east-1:0:stateMachine:my-sfn',
@@ -624,7 +676,7 @@ it('reads the daily report from S3', async () => {
 
 ### Overriding a generic method
 
-Several methods are generic in their return type — `S3Service.getJsonObject` / `putJsonObject` / `getAllObjects`, `DynamoDBService.putItem` / `query` / `scan`, `SecretsManagerService.getJsonSecret` and `SSMService.getParameters`. An override has to satisfy the generic signature, so a plain non-generic function is rejected:
+Several methods are generic in their return type — `S3Service.getJsonObject` / `putJsonObject` / `getAllJsonObjects`, `DynamoDBService.putItem` / `query` / `scan`, `SecretsManagerService.getJsonSecret` and `SSMService.getParameters`. An override has to satisfy the generic signature, so a plain non-generic function is rejected:
 
 ```ts
 // Error: '{ total: number }' is not assignable to 'T'

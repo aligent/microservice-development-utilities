@@ -25,12 +25,14 @@ vi.mock('@aws-sdk/s3-request-presigner', () => ({
 const s3Mock = mockClient(S3Client);
 const Bucket = 'my-bucket';
 
-const stringStream = (value: string) => {
+const bytesStream = (value: Uint8Array) => {
     const stream = new Readable();
-    stream.push(value);
+    stream.push(Buffer.from(value));
     stream.push(null);
     return sdkStreamMixin(stream);
 };
+
+const stringStream = (value: string) => bytesStream(new TextEncoder().encode(value));
 
 describe('S3Service', () => {
     afterEach(() => {
@@ -423,7 +425,36 @@ describe('S3Service', () => {
             expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(1);
         });
 
-        it('getAllObjects parses each body as JSON across pages', async () => {
+        it('getAllObjects returns each key with its raw bytes in listing order across pages', async () => {
+            s3Mock
+                .on(ListObjectsV2Command)
+                .resolvesOnce({
+                    Contents: [{ Key: 'a' }, { Key: 'b' }],
+                    IsTruncated: true,
+                    NextContinuationToken: 'tok',
+                })
+                .resolves({ Contents: [{ Key: 'c' }] });
+            s3Mock
+                .on(GetObjectCommand, { Bucket, Key: 'a' })
+                .resolves({ Body: stringStream('one') });
+            s3Mock
+                .on(GetObjectCommand, { Bucket, Key: 'b' })
+                .resolves({ Body: stringStream('two') });
+            s3Mock
+                .on(GetObjectCommand, { Bucket, Key: 'c' })
+                .resolves({ Body: stringStream('three') });
+            const service = new S3Service({ client: new S3Client({}) });
+
+            const objects = await service.getAllObjects(Bucket);
+
+            expect(objects).toEqual([
+                { key: 'a', body: new TextEncoder().encode('one') },
+                { key: 'b', body: new TextEncoder().encode('two') },
+                { key: 'c', body: new TextEncoder().encode('three') },
+            ]);
+        });
+
+        it('getAllJsonObjects parses each body as JSON across pages', async () => {
             s3Mock
                 .on(ListObjectsV2Command)
                 .resolvesOnce({
@@ -443,12 +474,233 @@ describe('S3Service', () => {
                 .resolves({ Body: stringStream(JSON.stringify({ id: 3 })) });
             const service = new S3Service({ client: new S3Client({}) });
 
-            const items = await service.getAllObjects<{ id: number }>(Bucket);
+            const items = await service.getAllJsonObjects<{ id: number }>(Bucket);
 
             expect(items.map(i => i.id)).toEqual([1, 2, 3]);
         });
 
-        it('getAllObjects names the failing object but never its content on malformed JSON', async () => {
+        describe('bulk fetching', () => {
+            type Opts = { concurrency?: number };
+            type FetchKeys = (service: S3Service, opts?: Opts) => Promise<string[]>;
+
+            const keysOf = (count: number) => Array.from({ length: count }, (_, i) => `key-${i}`);
+
+            const mockListing = (keys: string[]) =>
+                s3Mock.on(ListObjectsV2Command).resolves({ Contents: keys.map(Key => ({ Key })) });
+
+            const trackInFlightGets = (
+                respond: (key: string) => Promise<string | Uint8Array | undefined>
+            ) => {
+                const tracker = { current: 0, max: 0 };
+                s3Mock.on(GetObjectCommand).callsFake(async ({ Key }: { Key: string }) => {
+                    tracker.current++;
+                    tracker.max = Math.max(tracker.max, tracker.current);
+                    try {
+                        const body = await respond(Key);
+                        if (body === undefined) return { Body: undefined };
+                        return {
+                            Body: typeof body === 'string' ? stringStream(body) : bytesStream(body),
+                        };
+                    } finally {
+                        tracker.current--;
+                    }
+                });
+                return tracker;
+            };
+
+            const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+            const jsonOf = (key: string) => JSON.stringify({ key });
+
+            describe.each<[string, FetchKeys]>([
+                [
+                    'getAllObjects',
+                    async (service, opts) =>
+                        (await service.getAllObjects(Bucket, undefined, opts)).map(o => o.key),
+                ],
+                [
+                    'getAllJsonObjects',
+                    async (service, opts) =>
+                        (
+                            await service.getAllJsonObjects<{ key: string }>(
+                                Bucket,
+                                undefined,
+                                opts
+                            )
+                        ).map(o => o.key),
+                ],
+            ])('%s', (_name, fetchKeys) => {
+                it('fetches up to 10 objects at a time by default', async () => {
+                    mockListing(keysOf(25));
+                    const tracker = trackInFlightGets(async key => {
+                        await delay(5);
+                        return jsonOf(key);
+                    });
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const keys = await fetchKeys(service);
+
+                    expect(keys).toHaveLength(25);
+                    expect(tracker.max).toBe(10);
+                });
+
+                it.each([1, 3, 20])('respects a custom concurrency of %i', async concurrency => {
+                    mockListing(keysOf(25));
+                    const tracker = trackInFlightGets(async key => {
+                        await delay(5);
+                        return jsonOf(key);
+                    });
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    await fetchKeys(service, { concurrency });
+
+                    expect(tracker.max).toBe(concurrency);
+                });
+
+                it('keeps listing order when later objects resolve first', async () => {
+                    const expected = keysOf(6);
+                    mockListing(expected);
+                    trackInFlightGets(async key => {
+                        await delay((expected.length - expected.indexOf(key)) * 5);
+                        return jsonOf(key);
+                    });
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    expect(await fetchKeys(service)).toEqual(expected);
+                });
+
+                it('keeps page order then key order across pages with a small concurrency', async () => {
+                    s3Mock
+                        .on(ListObjectsV2Command)
+                        .resolvesOnce({
+                            Contents: [{ Key: 'p1-a' }, { Key: 'p1-b' }, { Key: 'p1-c' }],
+                            IsTruncated: true,
+                            NextContinuationToken: 'tok',
+                        })
+                        .resolves({ Contents: [{ Key: 'p2-a' }, { Key: 'p2-b' }] });
+                    trackInFlightGets(async key => {
+                        await delay(key.endsWith('a') ? 10 : 1);
+                        return jsonOf(key);
+                    });
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const keys = await fetchKeys(service, { concurrency: 2 });
+
+                    expect(keys).toEqual(['p1-a', 'p1-b', 'p1-c', 'p2-a', 'p2-b']);
+                });
+
+                it('rejects when a GET fails', async () => {
+                    mockListing(keysOf(4));
+                    trackInFlightGets(async key => {
+                        if (key === 'key-2') throw new Error('access denied');
+                        return jsonOf(key);
+                    });
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    await expect(fetchKeys(service)).rejects.toThrow('access denied');
+                });
+
+                it.each([0, -1, 1.5, NaN, Infinity])(
+                    'throws a RangeError for concurrency %s before any SDK call',
+                    async concurrency => {
+                        mockListing(keysOf(3));
+                        const service = new S3Service({ client: new S3Client({}) });
+
+                        await expect(fetchKeys(service, { concurrency })).rejects.toThrow(
+                            RangeError
+                        );
+                        expect(s3Mock.calls()).toHaveLength(0);
+                    }
+                );
+
+                it('skips entries without a Key', async () => {
+                    s3Mock
+                        .on(ListObjectsV2Command)
+                        .resolves({ Contents: [{ Key: 'key-0' }, {}, { Key: 'key-1' }] });
+                    trackInFlightGets(async key => jsonOf(key));
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    expect(await fetchKeys(service)).toEqual(['key-0', 'key-1']);
+                });
+            });
+
+            describe('getAllObjects bytes', () => {
+                it('returns binary bytes that are not valid UTF-8 unchanged', async () => {
+                    const binary = new Uint8Array([0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28, 0x0d, 0x0a]);
+                    mockListing(['image.bin']);
+                    trackInFlightGets(async () => binary);
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const objects = await service.getAllObjects(Bucket);
+
+                    expect(objects).toEqual([{ key: 'image.bin', body: binary }]);
+                });
+
+                it('returns zero-byte objects, including folder markers, with an empty body', async () => {
+                    mockListing(['dir/', 'dir/a']);
+                    trackInFlightGets(async key => (key === 'dir/' ? '' : 'a'));
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const objects = await service.getAllObjects(Bucket);
+
+                    expect(objects).toEqual([
+                        { key: 'dir/', body: new Uint8Array() },
+                        { key: 'dir/a', body: new TextEncoder().encode('a') },
+                    ]);
+                });
+
+                it('treats a response with no Body as an empty object', async () => {
+                    mockListing(['key-0', 'key-1']);
+                    trackInFlightGets(async key => (key === 'key-0' ? undefined : 'x'));
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const objects = await service.getAllObjects(Bucket);
+
+                    expect(objects.map(o => o.body.length)).toEqual([0, 1]);
+                    expect(objects[0]?.body).toBeInstanceOf(Uint8Array);
+                });
+            });
+
+            describe('getAllJsonObjects parsing', () => {
+                it('skips empty bodies without disturbing the order of the others', async () => {
+                    const keys = keysOf(6);
+                    mockListing(keys);
+                    trackInFlightGets(async key => {
+                        await delay((keys.length - keys.indexOf(key)) * 5);
+                        if (key === 'key-1') return undefined;
+                        return key === 'key-3' ? '' : jsonOf(key);
+                    });
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const items = await service.getAllJsonObjects<{ key: string }>(Bucket);
+
+                    expect(items.map(i => i.key)).toEqual(['key-0', 'key-2', 'key-4', 'key-5']);
+                });
+
+                it('keeps an object whose JSON body is null', async () => {
+                    mockListing(keysOf(3));
+                    trackInFlightGets(async key => (key === 'key-1' ? 'null' : jsonOf(key)));
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const items = await service.getAllJsonObjects<{ key: string } | null>(Bucket);
+
+                    expect(items).toEqual([{ key: 'key-0' }, null, { key: 'key-2' }]);
+                });
+
+                it('decodes multi-byte UTF-8 without mangling it', async () => {
+                    const text = 'café € \u{1F600}';
+                    mockListing(['key-0']);
+                    trackInFlightGets(async () => JSON.stringify({ text }));
+                    const service = new S3Service({ client: new S3Client({}) });
+
+                    const items = await service.getAllJsonObjects<{ text: string }>(Bucket);
+
+                    expect(items).toEqual([{ text }]);
+                });
+            });
+        });
+
+        it('getAllJsonObjects names the failing object but never its content on malformed JSON', async () => {
             s3Mock.on(ListObjectsV2Command).resolves({ Contents: [{ Key: 'ok' }, { Key: 'bad' }] });
             s3Mock
                 .on(GetObjectCommand, { Bucket, Key: 'ok' })
@@ -458,7 +710,7 @@ describe('S3Service', () => {
                 .resolves({ Body: stringStream('{"password": hunter2}') });
             const service = new S3Service({ client: new S3Client({}) });
 
-            const error = await service.getAllObjects(Bucket).catch((e: unknown) => e);
+            const error = await service.getAllJsonObjects(Bucket).catch((e: unknown) => e);
 
             expect(error).toBeInstanceOf(Error);
             const { message, cause } = error as Error;

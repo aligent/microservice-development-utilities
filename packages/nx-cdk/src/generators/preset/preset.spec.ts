@@ -10,13 +10,47 @@ describe('preset generator', () => {
     const options: PresetGeneratorSchema = { name: 'test', nodeVersion: '24.11.0', example: true };
 
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        // create-nx-workspace runs presets under NX_SKIP_FORMAT and formats the
+        // installed workspace afterwards with its own prettier config. Mirror
+        // that here, otherwise Nx 24 formats on prettier's defaults (the
+        // preset's prettier.config.mjs only exists in the virtual tree).
+        vi.stubEnv('NX_SKIP_FORMAT', 'true');
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
     });
 
     it('should run successfully', async () => {
         await presetGenerator(tree, options);
         const config = readNxJson(tree);
         expect(config).toBeDefined();
+    });
+
+    it('should register @nx/vitest so services get an inferred test target', async () => {
+        // @nx/vite infers build/serve targets only.
+        await presetGenerator(tree, options);
+
+        const plugins = (readNxJson(tree)?.plugins ?? []).map(p =>
+            typeof p === 'string' ? p : p.plugin
+        );
+        expect(plugins).toContain('@nx/vitest');
+
+        const pkg = JSON.parse(tree.read('package.json', 'utf-8') ?? '{}');
+        expect(pkg.devDependencies['@nx/vitest']).toBe(pkg.devDependencies.nx);
+    });
+
+    it('should type-check with tsc --build so test files are included', async () => {
+        // Outside a TS solution setup, Nx 24 infers `tsc --noEmit` against
+        // tsconfig.lib.json, which leaves out the service's tests.
+        await presetGenerator(tree, options);
+
+        const typecheck = readNxJson(tree)?.targetDefaults?.['typecheck'];
+        expect(typecheck).toMatchObject({
+            dependsOn: ['^typecheck'],
+            options: { command: 'tsc --build --emitDeclarationOnly' },
+        });
     });
 
     it('should generate example code when example is true', async () => {

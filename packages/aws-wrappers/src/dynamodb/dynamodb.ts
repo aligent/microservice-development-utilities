@@ -1,6 +1,6 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, ItemCollectionMetrics } from '@aws-sdk/client-dynamodb';
 import {
     BatchGetCommand,
     BatchGetCommandInput,
@@ -30,13 +30,21 @@ import {
     UpdateCommandOutput,
 } from '@aws-sdk/lib-dynamodb';
 import xray from 'aws-xray-sdk-core';
+import { isDeepStrictEqual } from 'node:util';
 import { BatchFailedEntry, throwBatchFailure } from '../util/batch-operation-error.js';
+import { chunk } from '../util/chunk.js';
 import { redactInput } from '../util/redact.js';
 
-const BATCH_WRITE_MAX_ATTEMPTS = 5;
-const BATCH_WRITE_BASE_DELAY_MS = 200;
-const BATCH_GET_MAX_ATTEMPTS = 5;
-const BATCH_GET_BASE_DELAY_MS = 200;
+const BATCH_WRITE_LIMIT = 25;
+const BATCH_GET_LIMIT = 100;
+const BATCH_WRITE_RETRY = { maxAttempts: 5, baseDelayMs: 200 };
+const BATCH_GET_RETRY = { maxAttempts: 5, baseDelayMs: 200 };
+
+type WriteRequest = NonNullable<BatchWriteCommandInput['RequestItems']>[string][number];
+type GetKey = NonNullable<
+    NonNullable<BatchGetCommandInput['RequestItems']>[string]['Keys']
+>[number];
+type GetItem = NonNullable<BatchGetCommandOutput['Responses']>[string][number];
 
 /**
  * Safe log shape for the batch methods. `RequestItems` is keyed by table name
@@ -49,43 +57,171 @@ function summariseTables(input: BatchGetCommandInput | BatchWriteCommandInput): 
     return { tables: Object.keys(input.RequestItems ?? {}) };
 }
 
-interface PendingTable {
+/**
+ * A request or key tagged with the table it belongs to and its position in
+ * that table's original list, so a failure can be reported by the position the
+ * caller knows.
+ */
+interface TableEntry<T> {
     table: string;
-    count: number;
+    index: number | undefined;
+    value: T;
+}
+
+function flattenByTable<T>(byTable: Record<string, T[]>): Array<TableEntry<T>> {
+    return Object.entries(byTable).flatMap(([table, values]) =>
+        values.map((value, index) => ({ table, index, value }))
+    );
+}
+
+function groupByTable<T>(entries: ReadonlyArray<TableEntry<T>>): Record<string, T[]> {
+    const grouped: Record<string, T[]> = {};
+    for (const { table, value } of entries) {
+        grouped[table] = [...(grouped[table] ?? []), value];
+    }
+    return grouped;
+}
+
+function withoutUndefined(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(withoutUndefined);
+    if (value === null || typeof value !== 'object' || value.constructor !== Object) return value;
+    return Object.fromEntries(
+        Object.entries(value)
+            .filter(([, member]) => member !== undefined)
+            .map(([key, member]) => [key, withoutUndefined(member)])
+    );
 }
 
 /**
- * The tables that still have unprocessed keys or writes. Tables whose list is
- * empty are dropped, so an empty result means there is nothing left to retry.
+ * The document client drops `undefined` members when marshalling, so the value
+ * DynamoDB hands back as unprocessed lacks members the caller's original had.
  */
-function pendingCounts<TUnprocessed>(
-    unprocessed: Record<string, TUnprocessed>,
-    countOf: (entry: TUnprocessed) => number | undefined
-): PendingTable[] {
-    return Object.entries(unprocessed)
-        .map(([table, entry]) => ({ table, count: countOf(entry) ?? 0 }))
-        .filter(({ count }) => count > 0);
+const sameValue = (a: unknown, b: unknown) =>
+    isDeepStrictEqual(withoutUndefined(a), withoutUndefined(b));
+
+/**
+ * Turns what DynamoDB reports as still unprocessed into the entries to retry.
+ * The reported values are authoritative and are what gets resent; matching
+ * against `remaining` only recovers each one's original index, for the failure
+ * ids. A batch cannot hold two identical keys or writes, so equality identifies
+ * the entry. A value that matches nothing is never paired with an entry by
+ * guesswork: a wrong guess would point the caller at an item that may have been
+ * written. It is kept with no index and reported as `<table>[?]`. Matched
+ * entries keep the order of `remaining`, and unmatched ones follow.
+ */
+function claimUnprocessed<T>(
+    remaining: ReadonlyArray<TableEntry<T>>,
+    unprocessed: Record<string, T[]>
+): Array<TableEntry<T>> {
+    const unclaimed = [...remaining];
+    const found: Array<{ position: number; entry: TableEntry<T> }> = [];
+    for (const [table, values] of Object.entries(unprocessed)) {
+        for (const value of values) {
+            const match = unclaimed.find(
+                entry => entry.table === table && sameValue(entry.value, value)
+            );
+            if (match === undefined) {
+                found.push({ position: Infinity, entry: { table, index: undefined, value } });
+                continue;
+            }
+            unclaimed.splice(unclaimed.indexOf(match), 1);
+            found.push({ position: remaining.indexOf(match), entry: { ...match, value } });
+        }
+    }
+    return found.sort((a, b) => a.position - b.position).map(({ entry }) => entry);
 }
 
 /**
  * One failed entry per request still unprocessed after the final attempt. The
- * `id` is the table name plus the position within that table's unprocessed
- * list — deliberately not the key or item, which is caller data and must not
- * reach the error message or the warning. The position indexes into the
- * `UnprocessedKeys` / `UnprocessedItems` the error carries in `results`.
+ * `id` is the table name plus the position within that table's list as the
+ * caller passed it, whichever chunk the request travelled in — deliberately not
+ * the key or item, which is caller data and must not reach the error message or
+ * the warning.
  */
 function unprocessedEntries(
-    pending: readonly PendingTable[],
+    unprocessed: ReadonlyArray<TableEntry<unknown>>,
     code: 'UnprocessedKeys' | 'UnprocessedItems',
     attempts: number
 ): BatchFailedEntry[] {
-    return pending.flatMap(({ table, count }) =>
-        Array.from({ length: count }, (_, index) => ({
-            id: `${table}[${index}]`,
-            code,
-            message: `Still unprocessed after ${attempts} attempts`,
-        }))
+    return unprocessed.map(({ table, index }) => ({
+        id: `${table}[${index ?? '?'}]`,
+        code,
+        message: `Still unprocessed after ${attempts} attempts`,
+    }));
+}
+
+interface ChunkOutcome<TOutput, TValue> {
+    output: TOutput;
+    unprocessed: Array<TableEntry<TValue>>;
+}
+
+interface RetryPolicy {
+    maxAttempts: number;
+    baseDelayMs: number;
+}
+
+function mergeByTable<T>(target: Record<string, T[]>, source: Record<string, T[]> | undefined) {
+    for (const [table, values] of Object.entries(source ?? {})) {
+        target[table] = [...(target[table] ?? []), ...values];
+    }
+}
+
+/**
+ * Collapses the per-chunk outputs into the single output the caller gets. The
+ * last chunk's output is the base, so a single chunk comes back unchanged;
+ * capacity and collection metrics, which describe every chunk, are gathered.
+ */
+function mergeWriteOutputs(outputs: readonly BatchWriteCommandOutput[]): BatchWriteCommandOutput {
+    const last = outputs.at(-1);
+    if (last === undefined) return { $metadata: {}, UnprocessedItems: {} };
+
+    const merged = { ...last };
+    const capacity = outputs.flatMap(output => output.ConsumedCapacity ?? []);
+    if (capacity.length > 0) merged.ConsumedCapacity = capacity;
+    const metrics: Record<string, ItemCollectionMetrics[]> = {};
+    for (const output of outputs) mergeByTable(metrics, output.ItemCollectionMetrics);
+    if (Object.keys(metrics).length > 0) merged.ItemCollectionMetrics = metrics;
+    return merged;
+}
+
+function keysByTable(
+    requestItems: NonNullable<BatchGetCommandInput['RequestItems']>
+): Record<string, GetKey[]> {
+    return Object.fromEntries(
+        Object.entries(requestItems).map(([table, { Keys }]) => [table, Keys ?? []])
     );
+}
+
+/**
+ * Rebuilds a `RequestItems` for `entries` from the caller's own, so each table
+ * keeps its options on every chunk that contains it.
+ */
+function requestItemsFor(
+    original: NonNullable<BatchGetCommandInput['RequestItems']>,
+    entries: ReadonlyArray<TableEntry<GetKey>>
+): NonNullable<BatchGetCommandInput['RequestItems']> {
+    return Object.fromEntries(
+        Object.entries(groupByTable(entries)).map(([table, Keys]) => [
+            table,
+            { ...original[table], Keys },
+        ])
+    );
+}
+
+/**
+ * Same contract as {@link mergeWriteOutputs}: `Responses` are merged per table
+ * across chunks and consumed capacity is gathered, on top of the last output.
+ */
+function mergeGetOutputs(outputs: readonly BatchGetCommandOutput[]): BatchGetCommandOutput {
+    const last = outputs.at(-1);
+    if (last === undefined) return { $metadata: {}, Responses: {}, UnprocessedKeys: {} };
+
+    const responses: Record<string, GetItem[]> = {};
+    for (const output of outputs) mergeByTable(responses, output.Responses);
+    const merged = { ...last, Responses: responses };
+    const capacity = outputs.flatMap(output => output.ConsumedCapacity ?? []);
+    if (capacity.length > 0) merged.ConsumedCapacity = capacity;
+    return merged;
 }
 
 /**
@@ -344,115 +480,164 @@ export class DynamoDBService {
     }
 
     /**
-     * Batch-get items from one or more DynamoDB tables, retrying
-     * `UnprocessedKeys` with jittered exponential backoff. Up to 5 attempts
-     * (200ms base delay). `Responses` are merged across attempts, keyed by
-     * table name.
+     * Batch-get items from one or more DynamoDB tables. DynamoDB caps
+     * BatchGetItem at 100 keys per request, counted across all tables, so this
+     * method auto-chunks the caller's keys and sends one request per chunk,
+     * sequentially. Each table's options (`ProjectionExpression`,
+     * `ConsistentRead`, …) are sent with every chunk that contains that table.
+     * Empty input sends nothing and returns empty `Responses`.
+     *
+     * Each chunk retries its `UnprocessedKeys` with jittered exponential backoff,
+     * up to 5 attempts (200ms base delay). `Responses` are merged per table
+     * across attempts and chunks into the single output returned.
      *
      * Note: this method is intentionally **not** generic. `BatchGet`'s
      * `Responses` field is a multi-table `Record<string, item[]>` whose item
      * shapes can differ per table — no single `T` can soundly describe it.
      * Callers should narrow the result type at the call site.
      *
-     * @throws {@link BatchOperationError} when keys remain unprocessed after
-     * the final attempt. `results` holds one output: the merged `Responses`
-     * retrieved so far, plus the still-pending `UnprocessedKeys` to retry.
-     * `failed` has one entry per pending key with `code: 'UnprocessedKeys'`
-     * and an `id` of `<table>[<index>]`, the key's position in
-     * `results[0].UnprocessedKeys[<table>].Keys`. The `failed` list never
-     * carries key values; `results` does, as it is data the caller requested,
-     * so don't log the error object itself (see {@link BatchOperationError}).
-     * Request-level SDK exceptions propagate unchanged.
+     * @throws {@link BatchOperationError} once every chunk has been attempted, if
+     * keys remain unprocessed after a chunk's final attempt. `results` holds one
+     * output aggregated over all chunks: the merged `Responses` retrieved so far,
+     * plus every still-pending key under `UnprocessedKeys` (table options
+     * included, in the caller's order), ready to pass as `RequestItems` to retry.
+     * `failed` has one entry per pending key with `code: 'UnprocessedKeys'` and
+     * an `id` of `<table>[<index>]`, the key's position in that table's `Keys`
+     * as the caller passed it. That index does **not** point into `results`:
+     * `results[0].UnprocessedKeys[<table>].Keys` holds only the pending keys, so
+     * use the id against your own input and `results` to retry. If DynamoDB
+     * reports a key that matches none sent, it is still retried and counted, and
+     * its id is `<table>[?]`. The `failed` list never carries key values;
+     * `results` does, as it is data the caller requested, so don't log the error
+     * object itself (see {@link BatchOperationError}). Request-level SDK
+     * exceptions propagate unchanged and immediately, so earlier chunks may
+     * already have been read.
      */
     async batchGet(input: BatchGetCommandInput): Promise<BatchGetCommandOutput> {
         this.logger.info('Batch getting DynamoDB items', {
             input: redactInput(this.logger, input, summariseTables),
         });
 
-        const mergedResponses: Record<string, Array<Record<string, unknown>>> = {};
-        const attempt = async (request: BatchGetCommandInput) => {
-            const response = await this.client.send(new BatchGetCommand(request));
-            for (const [table, items] of Object.entries(response.Responses ?? {})) {
-                mergedResponses[table] = [...(mergedResponses[table] ?? []), ...items];
-            }
-            const unprocessed = response.UnprocessedKeys ?? {};
-            return {
-                output: { ...response, Responses: mergedResponses },
-                unprocessed,
-                pending: pendingCounts(unprocessed, ({ Keys }) => Keys?.length),
-            };
-        };
-
-        let current = input;
-        for (let attemptNumber = 1; attemptNumber < BATCH_GET_MAX_ATTEMPTS; attemptNumber++) {
-            const { output, unprocessed, pending } = await attempt(current);
-            if (pending.length === 0) return output;
-            this.logger.warn('Retrying unprocessed DynamoDB items', {
-                attempt: attemptNumber,
-                tables: pending.map(({ table }) => table),
-            });
-            await sleep(backoffDelay(attemptNumber - 1, BATCH_GET_BASE_DELAY_MS));
-            current = { ...input, RequestItems: unprocessed };
+        const tables = input.RequestItems ?? {};
+        const outcomes: Array<ChunkOutcome<BatchGetCommandOutput, GetKey>> = [];
+        for (const entries of chunk(flattenByTable(keysByTable(tables)), BATCH_GET_LIMIT)) {
+            outcomes.push(await this.getChunk(input, entries));
         }
 
-        const { output, pending } = await attempt(current);
-        if (pending.length === 0) return output;
+        const merged = mergeGetOutputs(outcomes.map(({ output }) => output));
+        const unprocessed = outcomes.flatMap(outcome => outcome.unprocessed);
+        if (unprocessed.length === 0) return merged;
         return throwBatchFailure(
             this.logger,
             'DynamoDB batchGet',
-            [output],
-            unprocessedEntries(pending, 'UnprocessedKeys', BATCH_GET_MAX_ATTEMPTS)
+            [{ ...merged, UnprocessedKeys: requestItemsFor(tables, unprocessed) }],
+            unprocessedEntries(unprocessed, 'UnprocessedKeys', BATCH_GET_RETRY.maxAttempts)
         );
     }
 
     /**
-     * Batch-write items to DynamoDB, retrying `UnprocessedItems` with jittered
-     * exponential backoff. Up to 5 attempts (200ms base delay).
+     * One chunk of keys, with every table's options (`ProjectionExpression`,
+     * `ConsistentRead`, …) carried onto it. The output's `Responses` accumulate
+     * across the chunk's attempts.
+     */
+    private async getChunk(
+        input: BatchGetCommandInput,
+        entries: Array<TableEntry<GetKey>>
+    ): Promise<ChunkOutcome<BatchGetCommandOutput, GetKey>> {
+        const responses: Record<string, GetItem[]> = {};
+        return this.sendWithRetry(entries, BATCH_GET_RETRY, async remaining => {
+            const response = await this.client.send(
+                new BatchGetCommand({
+                    ...input,
+                    RequestItems: requestItemsFor(input.RequestItems ?? {}, remaining),
+                })
+            );
+            mergeByTable(responses, response.Responses);
+            const unprocessed = claimUnprocessed(
+                remaining,
+                keysByTable(response.UnprocessedKeys ?? {})
+            );
+            return { output: { ...response, Responses: responses }, unprocessed };
+        });
+    }
+
+    /**
+     * Batch-write items to DynamoDB. DynamoDB caps BatchWriteItem at 25 write
+     * requests per call, counted across all tables, so this method auto-chunks
+     * the caller's requests and sends one request per chunk, sequentially. Empty
+     * input sends nothing.
      *
-     * @throws {@link BatchOperationError} when items remain unprocessed after
-     * the final attempt. `results` holds one output: the last response, whose
-     * `UnprocessedItems` are the writes still to retry. `failed` has one entry
-     * per pending write with `code: 'UnprocessedItems'` and an `id` of
-     * `<table>[<index>]`, the write's position in
-     * `results[0].UnprocessedItems[<table>]`. The `failed` list never carries
-     * item data; `results` does, as it is data the caller supplied, so don't
-     * log the error object itself (see {@link BatchOperationError}).
-     * Request-level SDK exceptions propagate unchanged.
+     * Each chunk retries its `UnprocessedItems` with jittered exponential
+     * backoff, up to 5 attempts (200ms base delay). The returned output
+     * concatenates `ConsumedCapacity` and `ItemCollectionMetrics` (per table)
+     * across chunks; its `UnprocessedItems` is empty.
+     *
+     * @throws {@link BatchOperationError} once every chunk has been attempted, if
+     * items remain unprocessed after a chunk's final attempt. `results` holds one
+     * output aggregated over all chunks, whose `UnprocessedItems` are every write
+     * still to retry, in the caller's order, ready to pass as `RequestItems`.
+     * `failed` has one entry per pending write with `code: 'UnprocessedItems'`
+     * and an `id` of `<table>[<index>]`, the write's position in that table's
+     * list as the caller passed it. That index does **not** point into
+     * `results`: `results[0].UnprocessedItems[<table>]` holds only the pending
+     * writes, so use the id against your own input and `results` to retry. If
+     * DynamoDB reports a write that matches none sent, it is still retried and
+     * counted, and its id is `<table>[?]`. The `failed` list never carries item data;
+     * `results` does, as it is data the caller supplied, so don't log the error
+     * object itself (see {@link BatchOperationError}). Request-level SDK
+     * exceptions propagate unchanged and immediately, so earlier chunks may
+     * already have been written.
      */
     async batchWrite(input: BatchWriteCommandInput): Promise<BatchWriteCommandOutput> {
         this.logger.info('Batch writing DynamoDB items', {
             input: redactInput(this.logger, input, summariseTables),
         });
-        const attempt = async (request: BatchWriteCommandInput) => {
-            const response = await this.client.send(new BatchWriteCommand(request));
-            const unprocessed = response.UnprocessedItems ?? {};
-            return {
-                response,
-                unprocessed,
-                pending: pendingCounts(unprocessed, writes => writes.length),
-            };
-        };
-
-        let current = input;
-        for (let attemptNumber = 1; attemptNumber < BATCH_WRITE_MAX_ATTEMPTS; attemptNumber++) {
-            const { response, unprocessed, pending } = await attempt(current);
-            if (pending.length === 0) return response;
-            this.logger.warn('Retrying unprocessed DynamoDB items', {
-                attempt: attemptNumber,
-                tables: pending.map(({ table }) => table),
-            });
-            await sleep(backoffDelay(attemptNumber - 1, BATCH_WRITE_BASE_DELAY_MS));
-            current = { ...input, RequestItems: unprocessed };
+        const outcomes: Array<ChunkOutcome<BatchWriteCommandOutput, WriteRequest>> = [];
+        for (const entries of chunk(flattenByTable(input.RequestItems ?? {}), BATCH_WRITE_LIMIT)) {
+            outcomes.push(
+                await this.sendWithRetry(entries, BATCH_WRITE_RETRY, async remaining => {
+                    const output = await this.client.send(
+                        new BatchWriteCommand({ ...input, RequestItems: groupByTable(remaining) })
+                    );
+                    const unprocessed = claimUnprocessed(remaining, output.UnprocessedItems ?? {});
+                    return { output, unprocessed };
+                })
+            );
         }
 
-        const { response, pending } = await attempt(current);
-        if (pending.length === 0) return response;
+        const merged = mergeWriteOutputs(outcomes.map(({ output }) => output));
+        const unprocessed = outcomes.flatMap(outcome => outcome.unprocessed);
+        if (unprocessed.length === 0) return merged;
         return throwBatchFailure(
             this.logger,
             'DynamoDB batchWrite',
-            [response],
-            unprocessedEntries(pending, 'UnprocessedItems', BATCH_WRITE_MAX_ATTEMPTS)
+            [{ ...merged, UnprocessedItems: groupByTable(unprocessed) }],
+            unprocessedEntries(unprocessed, 'UnprocessedItems', BATCH_WRITE_RETRY.maxAttempts)
         );
+    }
+
+    /**
+     * Sends one chunk, resending whatever `attempt` reports as unprocessed with
+     * jittered exponential backoff. After the final attempt the outcome is
+     * returned with its unprocessed entries rather than thrown, so the caller can
+     * still send the remaining chunks.
+     */
+    private async sendWithRetry<TOutput, TValue>(
+        entries: Array<TableEntry<TValue>>,
+        { maxAttempts, baseDelayMs }: RetryPolicy,
+        attempt: (remaining: Array<TableEntry<TValue>>) => Promise<ChunkOutcome<TOutput, TValue>>
+    ): Promise<ChunkOutcome<TOutput, TValue>> {
+        let remaining = entries;
+        for (let attemptNumber = 1; ; attemptNumber++) {
+            const outcome = await attempt(remaining);
+            if (outcome.unprocessed.length === 0 || attemptNumber === maxAttempts) return outcome;
+            this.logger.warn('Retrying unprocessed DynamoDB items', {
+                attempt: attemptNumber,
+                tables: [...new Set(outcome.unprocessed.map(({ table }) => table))],
+            });
+            await sleep(backoffDelay(attemptNumber - 1, baseDelayMs));
+            remaining = outcome.unprocessed;
+        }
     }
 
     /**

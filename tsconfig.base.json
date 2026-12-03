@@ -1,0 +1,7 @@
+{
+    "extends": "@aligent/ts-code-standards/tsconfigs-extend",
+    "compilerOptions": {
+        "composite": true,
+        "declaration": true
+    }
+}

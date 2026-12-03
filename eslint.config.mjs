@@ -1,6 +1,6 @@
 import { eslintConfigs } from '@aligent/ts-code-standards';
 import nxEslintPlugin from '@nx/eslint-plugin';
-import eslintPluginImport from 'eslint-plugin-import';
+import { importX } from 'eslint-plugin-import-x';
 import { parseForESLint } from 'jsonc-eslint-parser';
 
 const eslintBaseConfig = [
@@ -10,7 +10,7 @@ const eslintBaseConfig = [
         files: ['**/*.ts'],
         plugins: {
             '@nx': nxEslintPlugin,
-            import: eslintPluginImport,
+            'import-x': importX,
         },
         rules: {
             '@nx/enforce-module-boundaries': [
@@ -26,7 +26,7 @@ const eslintBaseConfig = [
                     ],
                 },
             ],
-            'import/no-extraneous-dependencies': [
+            'import-x/no-extraneous-dependencies': [
                 'warn',
                 {
                     optionalDependencies: false,

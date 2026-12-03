@@ -103,17 +103,35 @@ export class SecretsManagerService {
 
     /**
      * Fetch a secret and parse it as JSON.
+     *
+     * Without `isT` the parsed value is cast to `T` unchecked. Pass a type
+     * guard to verify the shape at runtime; any schema library can be wrapped
+     * in one, e.g. `(v): v is Creds => schema.safeParse(v).success`.
+     *
      * @param secretId - The ARN or friendly name of the secret.
+     * @param isT - Optional type guard, called with the parsed value.
      * @template T - Expected shape of the parsed secret.
      * @returns The parsed secret value.
      * @throws If the secret has no `SecretString`, or the value is not valid
-     * JSON. The latter error names the secret and never includes any of its
-     * value, unlike the native `SyntaxError`.
+     * JSON, or `isT` returns `false`. The last two errors name the secret and
+     * never include any of its value, unlike the native `SyntaxError`. An
+     * error thrown by `isT` itself propagates unchanged, so a guard must not
+     * put the value into its own error message.
      */
-    async getJsonSecret<T>(secretId: string): Promise<T> {
+    async getJsonSecret<T>(secretId: string): Promise<T>;
+    async getJsonSecret<T>(secretId: string, isT: (value: unknown) => value is T): Promise<T>;
+    async getJsonSecret<T>(secretId: string, isT?: (value: unknown) => value is T): Promise<T> {
         this.logger.info('Fetching JSON secret', { input: { secretId } });
         const secretString = await this.fetchSecretString(secretId);
-        return parseJson<T>(secretString, `Secret '${secretId}'`);
+        const value = parseJson<unknown>(secretString, `Secret '${secretId}'`);
+
+        if (isT === undefined) {
+            return value as T;
+        }
+        if (!isT(value)) {
+            throw new Error(`Secret '${secretId}' failed validation`);
+        }
+        return value;
     }
 
     /**

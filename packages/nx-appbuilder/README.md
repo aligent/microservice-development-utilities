@@ -42,7 +42,7 @@ The preset generator scaffolds:
 
 - **Root configuration files**:
   - `package.json` - Workspace manifest with `lint` / `check-types` / `test` / `build` scripts (affected + run-many variants), plus `@parcel/resolver-default.packageExports: true`. Parcel reads plugin config from the project root (the nearest lockfile), so the same block in an app's own `package.json` is ignored inside a workspace — and without it an admin UI app's web build can't resolve `#app.commerce.config`.
-  - `nx.json` - Nx workspace configuration with cached `lint` / `check-types` / `test` / `build` target defaults
+  - `nx.json` - Nx workspace configuration with cached `lint` / `check-types` / `test` / `build` target defaults. `installation.version` is the floor of the `nx` pin in the preset's `template-package/package.json`, so the Nx self-installer starts on the version the workspace declares
   - `.npmrc` - Aligent private registry configuration
   - `.nvmrc` - Pinned Node.js version (v22)
   - `.gitignore` - Standard ignores for Node, Nx, Parcel and Adobe AppBuilder

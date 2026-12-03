@@ -5,11 +5,11 @@
   "description": "Version pins for the deps that the preset generator injects into a generated workspace's package.json. Tracked by Dependabot so version bumps land via PR; consumed at runtime by preset.ts.",
   "devDependencies": {
     "@aligent/ts-code-standards": "^5.0.1",
-    "@nx/eslint": "^22.4.5",
-    "@nx/js": "^22.4.5",
-    "@nx/vitest": "^22.4.5",
+    "@nx/eslint": "^24.1.0",
+    "@nx/js": "^24.1.0",
+    "@nx/vitest": "^24.1.0",
     "eslint": "^10.0.0",
-    "nx": "^22.4.5",
+    "nx": "^24.1.0",
     "prettier": "^3.8.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.8"

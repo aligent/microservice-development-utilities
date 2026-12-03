@@ -5,6 +5,7 @@ import {
     DescribeExecutionCommandInput,
     DescribeExecutionCommandOutput,
     ExecutionListItem,
+    ListExecutionsCommand,
     ListExecutionsCommandInput,
     paginateListExecutions,
     SFNClient,
@@ -62,6 +63,35 @@ export class StepFunctionsService {
         this.logger.info('Listing Step Functions executions', { input });
         const paginator = paginateListExecutions({ client: this.client }, input);
         return collectItems(paginator, page => page.executions);
+    }
+
+    /**
+     * Check whether a state machine has a `RUNNING` execution, e.g. to stop
+     * scheduled runs overlapping.
+     *
+     * Makes exactly one `ListExecutions` request and never follows `nextToken`,
+     * so it stays cheap however many executions the state machine has.
+     *
+     * @param opts.excluding - Execution ARN to ignore. A caller running inside
+     * the state machine passes its own execution ARN so it does not count
+     * itself. The request then asks for two results: at most one is the
+     * excluded execution, so any other running execution is still returned.
+     *
+     * The ARNs are not sensitive, so both are logged as given at every level.
+     */
+    async hasRunningExecution(
+        stateMachineArn: string,
+        opts?: { excluding?: string }
+    ): Promise<boolean> {
+        this.logger.info('Checking for running Step Functions executions', {
+            stateMachineArn,
+            excluding: opts?.excluding,
+        });
+        const maxResults = opts?.excluding === undefined ? 1 : 2;
+        const { executions = [] } = await this.client.send(
+            new ListExecutionsCommand({ stateMachineArn, statusFilter: 'RUNNING', maxResults })
+        );
+        return executions.some(execution => execution.executionArn !== opts?.excluding);
     }
 
     /**

@@ -21,8 +21,8 @@ export interface BatchFailedEntry {
  * entries that succeeded (message ids, sequence numbers) stay readable. The
  * exceptions are `S3.emptyBucket`, whose `results` are per-page deleted keys,
  * `SSM.getParameters`, whose `results` are empty, and the DynamoDB batch
- * methods, whose `results` hold a single output (the last response, with the
- * `Responses` merged so far for `batchGet`) carrying what is still pending.
+ * methods, whose `results` hold a single output aggregated over every chunk
+ * (the merged `Responses` for `batchGet`) carrying everything still pending.
  * `failed` is the normalised list of rejected entries across all chunks.
  *
  * Do not pass the error object itself to a logger. `results` is an enumerable

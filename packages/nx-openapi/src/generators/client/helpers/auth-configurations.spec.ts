@@ -17,7 +17,7 @@ describe('auth-configurations', () => {
     let tree: Tree;
 
     beforeEach(() => {
-        tree = createTreeWithEmptyWorkspace();
+        tree = createTreeWithEmptyWorkspace({ formatter: 'none' });
     });
 
     describe('applyAuthMethodConfiguration', () => {
