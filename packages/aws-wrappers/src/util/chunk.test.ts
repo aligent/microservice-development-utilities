@@ -20,6 +20,14 @@ describe('chunk', () => {
     it('returns a single chunk for a list shorter than the chunk size', () => {
         expect(chunk([1, 2], 10)).toEqual([[1, 2]]);
     });
+
+    it.each([0, -1, 1.5, NaN, Infinity])('throws a RangeError for a size of %s', size => {
+        expect(() => chunk([1, 2, 3], size)).toThrow(RangeError);
+    });
+
+    it('validates the size even when the list is empty', () => {
+        expect(() => chunk([], 0)).toThrow(RangeError);
+    });
 });
 
 describe('originalIndex', () => {

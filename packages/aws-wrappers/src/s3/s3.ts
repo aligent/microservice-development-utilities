@@ -29,7 +29,7 @@ import {
     throwIfAny,
     throwIfAnyDeleteErrors,
 } from '../util/batch-operation-error.js';
-import { chunk } from '../util/chunk.js';
+import { assertPositiveInteger, chunk } from '../util/chunk.js';
 import { parseJson } from '../util/json.js';
 import { collectItems } from '../util/pagination.js';
 import { redactInput } from '../util/redact.js';
@@ -37,6 +37,8 @@ import { redactInput } from '../util/redact.js';
 const DEFAULT_PRESIGNED_URL_EXPIRES_IN_SECONDS = 3600;
 
 const DELETE_OBJECTS_BATCH_LIMIT = 1000;
+
+const DEFAULT_GET_ALL_OBJECTS_CONCURRENCY = 10;
 
 /**
  * `Key` is `string | undefined` here because the SDK types a required `Key`
@@ -220,31 +222,104 @@ export class S3Service {
     }
 
     /**
-     * List and JSON-parse every object under a bucket and optional prefix.
-     * Auto-paginated. Objects without a body are skipped.
-     * @template T - Expected type of each parsed object.
-     * @throws If any object is not valid JSON. The error names that object's
-     * key and never includes any of its content, unlike the native
-     * `SyntaxError`; objects after it are not fetched.
+     * Fetch every object under a bucket and optional prefix and return each
+     * one's key with its raw bytes. Auto-paginated. Binary-safe: nothing is
+     * decoded, so images, CSV, archives and JSON all come back unchanged. Decode
+     * text with `new TextDecoder().decode(body)`; use {@link getAllJsonObjects}
+     * for JSON objects.
+     *
+     * Zero-byte objects are returned with an empty `body`, as are the
+     * folder-marker keys (`prefix/`) some tools create; filter on
+     * `body.length` to drop them. A response with no `Body` at all is treated
+     * the same way: the SDK types `Body` as optional but S3 always sends one
+     * for a successful GET, so its absence is read as an empty object rather
+     * than an error, matching how `getObjectBody` tolerates it.
+     *
+     * Within each listed page, objects are fetched `concurrency` at a time. The
+     * result keeps listing order (page order, then key order within a page)
+     * whatever order the downloads finish in. Every body is held in memory
+     * until the call returns, which matters most for large binaries.
+     * @param opts.concurrency - Maximum number of objects fetched at once.
+     * Must be a positive integer. Defaults to 10.
+     * @throws {RangeError} If `concurrency` is not a positive integer; thrown
+     * before any request is made.
+     * @throws If any GET fails. The first failure rejects the call; objects in
+     * the same batch may already have been fetched, later ones are not.
      */
-    async getAllObjects<T>(bucket: string, prefix?: string): Promise<T[]> {
+    async getAllObjects(
+        bucket: string,
+        prefix?: string,
+        opts?: { concurrency?: number }
+    ): Promise<Array<{ key: string; body: Uint8Array }>> {
         this.logger.info('Getting all S3 objects', { input: { bucket, prefix } });
+        return this.mapAllObjects(bucket, prefix, opts, (key, body) => ({ key, body }));
+    }
+
+    /**
+     * Fetch every object under a bucket and optional prefix, decode it as
+     * UTF-8 and parse it as JSON. Auto-paginated. Objects without a body are
+     * skipped; an object whose body is the JSON literal `null` is kept.
+     *
+     * Concurrency, ordering and memory behave as in {@link getAllObjects}.
+     * @template T - Expected type of each parsed object.
+     * @param opts.concurrency - Maximum number of objects fetched at once.
+     * Must be a positive integer. Defaults to 10.
+     * @throws {RangeError} If `concurrency` is not a positive integer; thrown
+     * before any request is made.
+     * @throws If any GET fails or any object is not valid JSON. The JSON error
+     * names that object's key and never includes any of its content, unlike
+     * the native `SyntaxError`. The first failure rejects the call; objects in
+     * the same batch may already have been fetched, later ones are not.
+     */
+    async getAllJsonObjects<T>(
+        bucket: string,
+        prefix?: string,
+        opts?: { concurrency?: number }
+    ): Promise<T[]> {
+        this.logger.info('Getting all S3 JSON objects', { input: { bucket, prefix } });
+        const decoder = new TextDecoder();
+        return this.mapAllObjects(bucket, prefix, opts, (key, body) =>
+            body.length === 0 ? undefined : parseJsonObject<T>(decoder.decode(body), bucket, key)
+        );
+    }
+
+    /**
+     * Shared listing and fetching loop behind `getAllObjects` and
+     * `getAllJsonObjects`. `toResult` runs as each object arrives, so a caller
+     * that parses can drop the raw bytes immediately. Returning `undefined`
+     * skips the object; JSON never parses to `undefined`, so a parsed `null`
+     * is kept.
+     */
+    private async mapAllObjects<R>(
+        bucket: string,
+        prefix: string | undefined,
+        opts: { concurrency?: number } | undefined,
+        toResult: (key: string, body: Uint8Array) => R | undefined
+    ): Promise<R[]> {
+        const concurrency = opts?.concurrency ?? DEFAULT_GET_ALL_OBJECTS_CONCURRENCY;
+        assertPositiveInteger(concurrency, 'concurrency');
         const paginator = paginateListObjectsV2(
             { client: this.client },
             { Bucket: bucket, Prefix: prefix }
         );
-        const bodies: T[] = [];
+        const results: R[] = [];
         for await (const page of paginator) {
-            for (const object of page.Contents ?? []) {
-                if (!object.Key) continue;
-                const response = await this.client.send(
-                    new GetObjectCommand({ Bucket: bucket, Key: object.Key })
+            const keys = (page.Contents ?? []).flatMap(object => (object.Key ? [object.Key] : []));
+            for (const group of chunk(keys, concurrency)) {
+                const mapped = await Promise.all(
+                    group.map(async key => toResult(key, await this.getObjectBytes(bucket, key)))
                 );
-                const body = await response.Body?.transformToString();
-                if (body) bodies.push(parseJsonObject<T>(body, bucket, object.Key));
+                for (const result of mapped) {
+                    if (result !== undefined) results.push(result);
+                }
             }
         }
-        return bodies;
+        return results;
+    }
+
+    private async getObjectBytes(bucket: string, key: string): Promise<Uint8Array> {
+        const response = await this.client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        return (await response.Body?.transformToByteArray()) ?? new Uint8Array();
     }
 
     /**
