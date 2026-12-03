@@ -57,6 +57,10 @@ Before committing this repository, review and update the following generated def
 
 For deployment instructions (synthesize, deploy, destroy), see the [CDK Application README](./application/README.md).
 
+### Reading Runtime Configuration
+
+[`@aws-lambda-powertools/parameters`](https://docs.aws.amazon.com/powertools/typescript/latest/features/parameters/) is installed by default, together with the AWS SDK v3 clients its providers need (`@aws-sdk/client-ssm`, `@aws-sdk/client-secrets-manager` and `@aws-sdk/client-appconfigdata`). Its providers read and cache values from SSM Parameter Store, Secrets Manager and AppConfig inside a Lambda handler. Handlers are bundled per entry, so a client a handler doesn't import adds nothing to its bundle.
+
 ### Environment Variables
 
 | Variable      | Default       | Description                                                                 |
