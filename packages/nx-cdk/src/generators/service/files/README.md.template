@@ -67,7 +67,7 @@ This service gets its configuration and secrets from `SharedInfraStack` (see `li
 -->
 <%_ if (appConfig) { _%>
 
-**Runtime configuration.** Values operators change without a deploy (feature flags, throttles, allow and block lists) live in this service's AWS AppConfig Environment, `<prefix>-<%= name %>`, in the stage's shared Application. CDK creates the Environment only; add profiles, versions and deployments in the console or CLI. See "Runtime Configuration (AppConfig)" in `libs/infra/README.md`.
+**Runtime configuration.** Values operators change without a deploy (feature flags, throttles, allow and block lists) live in this service's AWS AppConfig Environment, `<prefix>-<%= name %>`, in the stage's shared Application. CDK creates the Environment only; add profiles, versions and deployments in the console or CLI. Give each function that reads them access with `appConfig.addReader(fn)` in `src/index.ts`. See "Runtime Configuration (AppConfig)" in `libs/infra/README.md`.
 
 <!-- List the configuration profiles this service reads. For example:
 | Profile | Type | Description |

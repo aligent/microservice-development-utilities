@@ -1,5 +1,12 @@
 import { Application, Environment } from 'aws-cdk-lib/aws-appconfig';
+import { type Function as LambdaFunction, type ILayerVersion, LayerVersion } from 'aws-cdk-lib/aws-lambda';
+import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
+
+// AWS's latest published extension, resolved on every deploy. The CDK helper
+// (Application.getLambdaLayerVersionArn) returns a stale version. x86 only: an arm64
+// function needs the `.../arm64/latest` parameter instead.
+const EXTENSION_LAYER_PARAMETER = '/aws/service/aws-appconfig/lambda-extension/x86/latest';
 
 export interface ServiceAppConfigProps {
     /** Names the service's Environment, e.g. the service stack's `NAME` constant */
@@ -18,14 +25,43 @@ export class ServiceAppConfig extends Construct {
     /** Pass this to other resources, never the Environment's name: the resource prefix aspect renames it */
     readonly environmentId: string;
 
+    private readonly applicationId: string;
+    private readonly environment: Environment;
+    private extensionLayer?: ILayerVersion;
+
     constructor(scope: Construct, id: string, props: ServiceAppConfigProps) {
         super(scope, id);
 
-        const environment = new Environment(this, 'Environment', {
+        this.environment = new Environment(this, 'Environment', {
             application: Application.fromApplicationId(this, 'Application', props.applicationId),
             environmentName: props.serviceName,
             description: `Runtime configuration for the ${props.serviceName} service`,
         });
-        this.environmentId = environment.environmentId;
+        this.applicationId = props.applicationId;
+        this.environmentId = this.environment.environmentId;
+    }
+
+    /**
+     * Lets a function read this Environment's configuration through the AppConfig Lambda extension.
+     * Its code passes `APPCONFIG_APPLICATION_ID` and `APPCONFIG_ENVIRONMENT_ID` to `getConfig`,
+     * see "Reading Values" in the README.
+     */
+    addReader(fn: LambdaFunction) {
+        fn.addLayers(this.getExtensionLayer());
+        fn.addEnvironment('APPCONFIG_APPLICATION_ID', this.applicationId);
+        fn.addEnvironment('APPCONFIG_ENVIRONMENT_ID', this.environmentId);
+        // The extension's default, set so the propagation delay can be tuned in one place
+        fn.addEnvironment('AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS', '45');
+        // Every profile in this Environment: profiles are created after deploy, so their IDs are unknown here
+        this.environment.grantReadConfig(fn);
+    }
+
+    private getExtensionLayer() {
+        this.extensionLayer ??= LayerVersion.fromLayerVersionArn(
+            this,
+            'ExtensionLayer',
+            StringParameter.valueForStringParameter(this, EXTENSION_LAYER_PARAMETER)
+        );
+        return this.extensionLayer;
     }
 }

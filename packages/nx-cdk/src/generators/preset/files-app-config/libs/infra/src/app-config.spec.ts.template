@@ -1,10 +1,11 @@
 import { App, Stack, Stage } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Code, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { describe, expect, it } from 'vitest';
 import { ServiceAppConfig } from './app-config';
 import { SharedInfraStack } from './index';
 
-function synthService() {
+function synthService({ readers = 0 } = {}) {
     const stage = new Stage(new App(), 'dev');
     const sharedInfra = new SharedInfraStack(stage, 'shared-infra');
     const service = new Stack(stage, 'my-service');
@@ -14,7 +15,31 @@ function synthService() {
         applicationId: sharedInfra.getProps().appConfigApplicationId,
     });
 
+    for (let index = 0; index < readers; index++) {
+        appConfig.addReader(
+            new LambdaFunction(service, `Reader${index}`, {
+                runtime: Runtime.NODEJS_LATEST,
+                handler: 'index.handler',
+                code: Code.fromInline('export const handler = async () => {};'),
+            })
+        );
+    }
+
     return { service, appConfig, template: Template.fromStack(service) };
+}
+
+function findEnvironmentLogicalId(template: Template) {
+    const [environmentLogicalId] = Object.keys(
+        template.findResources('AWS::AppConfig::Environment')
+    );
+    return environmentLogicalId;
+}
+
+function findLayerParameters(template: Template) {
+    return template.findParameters('*', {
+        Type: 'AWS::SSM::Parameter::Value<String>',
+        Default: '/aws/service/aws-appconfig/lambda-extension/x86/latest',
+    });
 }
 
 describe('ServiceAppConfig', () => {
@@ -30,11 +55,80 @@ describe('ServiceAppConfig', () => {
 
     it("exposes the Environment's ID", () => {
         const { service, appConfig, template } = synthService();
-        const [environmentLogicalId] = Object.keys(
-            template.findResources('AWS::AppConfig::Environment')
-        );
 
-        expect(service.resolve(appConfig.environmentId)).toEqual({ Ref: environmentLogicalId });
+        expect(service.resolve(appConfig.environmentId)).toEqual({
+            Ref: findEnvironmentLogicalId(template),
+        });
+    });
+
+    describe('addReader', () => {
+        it("attaches the extension layer from AWS's latest x86 parameter, resolved on every deploy", () => {
+            const { template } = synthService({ readers: 1 });
+
+            const [layerParameter, ...others] = Object.keys(findLayerParameters(template));
+            expect(layerParameter).toBeDefined();
+            expect(others).toEqual([]);
+            template.hasResourceProperties('AWS::Lambda::Function', {
+                Layers: [{ Ref: layerParameter }],
+            });
+        });
+
+        it('passes the Application and Environment IDs, never their names, and sets the extension poll interval', () => {
+            const { template } = synthService({ readers: 1 });
+
+            template.hasResourceProperties('AWS::Lambda::Function', {
+                Environment: {
+                    Variables: {
+                        APPCONFIG_APPLICATION_ID: {
+                            'Fn::ImportValue': Match.stringLikeRegexp('AppConfigApplication'),
+                        },
+                        APPCONFIG_ENVIRONMENT_ID: { Ref: findEnvironmentLogicalId(template) },
+                        AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS: '45',
+                    },
+                },
+            });
+        });
+
+        it("grants only the retrieval actions, on every profile in the service's Environment", () => {
+            const { template } = synthService({ readers: 1 });
+
+            template.hasResourceProperties('AWS::IAM::Policy', {
+                PolicyDocument: {
+                    Statement: [
+                        {
+                            Effect: 'Allow',
+                            Action: [
+                                'appconfig:GetLatestConfiguration',
+                                'appconfig:StartConfigurationSession',
+                            ],
+                            Resource: {
+                                'Fn::Join': [
+                                    '',
+                                    Match.arrayWith([
+                                        Match.stringLikeRegexp(':application/$'),
+                                        { 'Fn::ImportValue': Match.stringLikeRegexp('AppConfigApplication') },
+                                        '/environment/',
+                                        { Ref: findEnvironmentLogicalId(template) },
+                                        '/configuration/*',
+                                    ]),
+                                ],
+                            },
+                        },
+                    ],
+                },
+            });
+        });
+
+        it('shares one layer parameter between every reader in the stack', () => {
+            const { template } = synthService({ readers: 2 });
+
+            const [layerParameter] = Object.keys(findLayerParameters(template));
+            template.resourcePropertiesCountIs(
+                'AWS::Lambda::Function',
+                { Layers: [{ Ref: layerParameter }] },
+                2
+            );
+        });
     });
 
     it.each([

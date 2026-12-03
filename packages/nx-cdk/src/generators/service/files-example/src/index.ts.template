@@ -36,7 +36,8 @@ export class <%= stack %> extends Stack {
         Tags.of(this).add('SERVICE', id);
 <%_ if (appConfig) { _%>
 
-        // See "Runtime Configuration (AppConfig)" in libs/infra/README.md
+        // See "Runtime Configuration (AppConfig)" in libs/infra/README.md. To read config from a
+        // function, assign this (`const appConfig = ...`) and call `appConfig.addReader(myFunction)`
         new ServiceAppConfig(this, 'AppConfig', {
             serviceName: <%= constant %>.NAME,
             applicationId: props.appConfigApplicationId,

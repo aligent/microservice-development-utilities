@@ -80,6 +80,14 @@ describe('preset generator', () => {
         expect(infraConfig).not.toContain('EXAMPLE_CONFIGURATIONS');
     });
 
+    // Only the AppConfig extension layer lookup, see "Stage Config Instead of SSM" in the infra README
+    const ALLOWED_SSM_USE: Record<string, RegExp[]> = {
+        'libs/infra/src/app-config.ts': [
+            /^import \{ StringParameter \} from 'aws-cdk-lib\/aws-ssm';$/m,
+            /StringParameter\.valueForStringParameter\(this, EXTENSION_LAYER_PARAMETER\)/,
+        ],
+    };
+
     it.each([
         { example: true, appConfig: false },
         { example: false, appConfig: false },
@@ -92,7 +100,12 @@ describe('preset generator', () => {
 
             const filesUsingSsm: string[] = [];
             visitNotIgnoredFiles(tree, '.', path => {
-                if (tree.read(path, 'utf-8')?.includes('aws-ssm')) {
+                const allowed = ALLOWED_SSM_USE[path] ?? [];
+                const content = allowed.reduce(
+                    (remaining, use) => remaining.replace(use, ''),
+                    tree.read(path, 'utf-8') ?? ''
+                );
+                if (/aws-ssm|StringParameter/.test(content)) {
                     filesUsingSsm.push(path);
                 }
             });
@@ -318,11 +331,24 @@ describe('preset generator', () => {
             'When a Change Takes Effect',
             'A Deployment Blocks the Environment',
             'Validators Run at Deployment',
+            'Reading Values',
+            'Testing Without the Extension',
+            'Extension Updates in prd',
+            'What Not to Do',
             'Removing a Service',
         ])('should document "%s" in the infra README when on', async heading => {
             await presetGenerator(tree, { ...options, example, appConfig: true });
 
             expect(tree.read('libs/infra/README.md', 'utf-8')).toContain(heading);
+        });
+
+        it('should explain the extension layer exception to "Stage Config Instead of SSM" when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            const readme = tree.read('libs/infra/README.md', 'utf-8') ?? '';
+            const [, ssmSection = ''] =
+                readme.match(/### Stage Config Instead of SSM\n([\s\S]*?)\n### /) ?? [];
+            expect(ssmSection).toContain('/aws/service/aws-appconfig/lambda-extension/x86/latest');
         });
     });
 

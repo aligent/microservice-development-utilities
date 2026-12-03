@@ -186,6 +186,14 @@ describe('service generator', () => {
             expect(stack).toContain('applicationId: props.appConfigApplicationId');
         });
 
+        it('should show how to give a function read access when on', async () => {
+            await serviceGenerator(tree, { name: 'order-sync', example, appConfig: true });
+
+            expect(tree.read('services/order-sync/src/index.ts', 'utf-8')).toContain(
+                'appConfig.addReader('
+            );
+        });
+
         it('should point the service README at the AppConfig docs when on', async () => {
             await serviceGenerator(tree, { name: 'order-sync', example, appConfig: true });
 

@@ -11,7 +11,7 @@ This library exports a `SharedInfraStack` that manages shared infrastructure res
 This `SharedInfraStack` provides:
 
 <%_ if (appConfig) { _%>
-- **AppConfig Application**: The stage's AWS AppConfig Application (`appConfigApplicationId`). `ServiceAppConfig` adds a service's Environment to it, see [Runtime Configuration (AppConfig)](#runtime-configuration-appconfig)
+- **AppConfig Application**: The stage's AWS AppConfig Application (`appConfigApplicationId`). `ServiceAppConfig` adds a service's Environment to it and gives functions read access, see [Runtime Configuration (AppConfig)](#runtime-configuration-appconfig)
 
 <%_ } _%>
 <!-- List your shared resources here. For example:
@@ -104,7 +104,7 @@ new ServiceAppConfig(this, 'AppConfig', {
 });
 ```
 
-- Assign it (`const appConfig = new ServiceAppConfig(...)`) and pass `appConfig.environmentId` to other resources, never the Environment's name. The resource prefix aspect renames the Environment to `<prefix>-<service-name>` after construction, so a name built at synth time doesn't match the deployed one.
+- Assign it (`const appConfig = new ServiceAppConfig(...)`) to give functions read access (see [Reading Values](#reading-values)), and pass `appConfig.environmentId` to other resources, never the Environment's name. The resource prefix aspect renames the Environment to `<prefix>-<service-name>` after construction, so a name built at synth time doesn't match the deployed one.
 - Don't rename the `AppConfig` construct id in a deployed service. CloudFormation replaces the Environment, and the new one serves nothing until every profile is deployed to it again.
 
 #### Adding Values
@@ -170,6 +170,115 @@ aws appconfig create-deployment-strategy --name no-bake \
 
 A validator (JSON Schema or Lambda) checks a value when a deployment starts, not when a version is created. A bad value can be saved as a version, but its deployment is rejected with the validation error, so it never reaches a function. Deploy a corrected version instead.
 
+#### Reading Values
+
+Give each function that reads config access with `addReader`:
+
+```typescript
+const appConfig = new ServiceAppConfig(this, 'AppConfig', {
+  serviceName: MY_SERVICE.NAME,
+  applicationId: props.appConfigApplicationId,
+});
+
+appConfig.addReader(myFunction);
+```
+
+`addReader` gives the function:
+
+- The AWS AppConfig Lambda extension layer, from AWS's public `/aws/service/aws-appconfig/lambda-extension/x86/latest` SSM parameter, resolved on every deploy. The layer is x86 only: an arm64 function needs the `.../arm64/latest` parameter instead.
+- `APPCONFIG_APPLICATION_ID` and `APPCONFIG_ENVIRONMENT_ID` for its code, and `AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS` (45, the extension's default; lower it to pick up changes sooner).
+- `appconfig:StartConfigurationSession` and `appconfig:GetLatestConfiguration` on every profile in the service's Environment, and no other Environment. Profiles are created after deploy, so adding one needs no CDK change.
+
+Read values with `getConfig` from `@aws-lambda-powertools/parameters/appconfig-agent`, which calls the extension. Profiles are read by name. Feature flags fail open to a documented safe default with a logged warning; required config fails closed with a clear error:
+
+```typescript
+import { Logger } from '@aws-lambda-powertools/logger';
+import { getConfig } from '@aws-lambda-powertools/parameters/appconfig-agent';
+
+const logger = new Logger();
+
+// Set by `addReader`
+function appConfigTarget() {
+  const application = process.env.APPCONFIG_APPLICATION_ID;
+  const environment = process.env.APPCONFIG_ENVIRONMENT_ID;
+  if (!application || !environment) {
+    throw new Error('AppConfig IDs are not set: call appConfig.addReader on this function');
+  }
+  return { application, environment };
+}
+
+// Feature flags fail open: a missing flag or an unreachable extension uses a documented safe default
+const FLAG_DEFAULTS = { newCheckout: false };
+
+export async function isEnabled(flag: keyof typeof FLAG_DEFAULTS) {
+  try {
+    const flags = await getConfig<Record<string, { enabled?: unknown }>>('my-service-flags', {
+      ...appConfigTarget(),
+      transform: 'json',
+    });
+    const enabled = flags?.[flag]?.enabled;
+    if (typeof enabled === 'boolean') {
+      return enabled;
+    }
+    logger.warn('Feature flag not found, using its default', { flag });
+  } catch (error) {
+    logger.warn('Could not read feature flags, using defaults', { flag, error });
+  }
+  return FLAG_DEFAULTS[flag];
+}
+
+// Required config fails closed: no value, or a malformed one, stops the handler with a clear error
+export async function getSettings() {
+  const settings = await getConfig<{ maxItems?: unknown }>('my-service-settings', {
+    ...appConfigTarget(),
+    transform: 'json',
+    throwOnMissing: true,
+  });
+  if (typeof settings?.maxItems !== 'number') {
+    throw new Error('my-service-settings must set maxItems to a number');
+  }
+  return { maxItems: settings.maxItems };
+}
+```
+
+The extension adds about 310 to 330 ms of init to a cold start (measured on a 128 MB Node.js function; no baseline without the extension was measured), and serves warm reads from its local cache.
+
+##### Testing Without the Extension
+
+Outside Lambda (`AWS_LAMBDA_INITIALIZATION_TYPE` unset) or with `POWERTOOLS_DEV=true`, `getConfig` makes no request. It returns the value of `POWERTOOLS_APPCONFIG_AGENT_RETURN_VALUE`, or `undefined` when that's unset (`throwOnMissing` throws instead), so unit tests need no AWS:
+
+```typescript
+beforeEach(() => {
+  vi.stubEnv('APPCONFIG_APPLICATION_ID', 'app-id');
+  vi.stubEnv('APPCONFIG_ENVIRONMENT_ID', 'env-id');
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+it('uses the flag value', async () => {
+  vi.stubEnv('POWERTOOLS_APPCONFIG_AGENT_RETURN_VALUE', '{"newCheckout":{"enabled":true}}');
+
+  expect(await isEnabled('newCheckout')).toBe(true);
+});
+
+it('falls back to the default when the flag is missing', async () => {
+  expect(await isEnabled('newCheckout')).toBe(false);
+});
+```
+
+##### Extension Updates in prd
+
+Every deploy resolves the layer parameter again, so a function picks up a newer extension on its next deploy. In `prd`, `LambdaAndStepFunctionVersioningAspect` points the `LATEST` alias at a published version, and the layer parameter doesn't change the synthesised template, so no new version is published: `$LATEST` runs the new extension while the alias keeps the old one. The alias picks it up on the next deploy that changes the function's code or configuration, which publishes a new version with the current layer. To roll it out sooner, change the function's configuration (for example add or change an environment variable) and deploy.
+
+#### What Not to Do
+
+- **Don't create values with the L2 `HostedConfiguration`.** It owns a hosted version, so whenever its content changes in code CDK creates a new version and deployment that overwrites whatever operators set in the console.
+- **Don't add `AWS::AppConfig::Deployment` resources (or `deployTo`).** CloudFormation waits for the whole rollout and bake (about 10.5 minutes with `AppConfig.AllAtOnce`), so `cdk deploy` blocks for that long.
+- **Don't pass Application or Environment names to functions or other resources.** The resource prefix aspect renames both after construction; pass `appConfigApplicationId` and `environmentId`.
+- **Don't use `Application.getLambdaLayerVersionArn`.** It returns a hard-coded extension version far behind the current one (`:106` against `:356` in ap-southeast-2 at the time of writing); `addReader` resolves the current one.
+
 #### Removing a Service
 
 `remove-service` takes the service's stack out of the CDK app. Deleting the deployed stack (for example with `cdk destroy`) deletes its Environment. The service's profiles and their versions belong to the shared Application, so they are left behind: delete them in the console (versions first, then the profile) once nothing reads them. If AppConfig deletion protection is turned on for the account, AppConfig refuses to delete an Environment or profile that served a value within the account's protection period, so delete them once the service has stopped reading.
@@ -189,6 +298,10 @@ Resources that are used by multiple services are created once in the shared infr
 ### Stage Config Instead of SSM
 
 Non-secret values live in `src/config.ts` as plain strings rather than SSM parameters. A value read from SSM in this stack reaches service stacks as a CloudFormation export, and CloudFormation won't change an export while another stack imports it - so changing the SSM value blocks every deploy with "Cannot update export ... as it is in use by ...". Plain strings are written straight into each service stack's template, so changing one is just a code change and a normal deploy, and every change is reviewed in a PR.
+<%_ if (appConfig) { _%>
+
+The one SSM read is the AppConfig extension layer in `src/app-config.ts`: AWS's public `/aws/service/aws-appconfig/lambda-extension/x86/latest` parameter, read by the service stack itself as a CloudFormation parameter resolved on every deploy. It is not a value passed between stacks, so it creates no export and can't block a deploy.
+<%_ } _%>
 
 The config is keyed by stage only, as the application deploys each stage to a single region. If a project deploys the same stage to several regions with different values (e.g. one per country), add a second level to `Configurations<T>` keyed by region or country, and pick the entry from `this.region` in `SharedInfraStack`.
 
