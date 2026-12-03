@@ -19,7 +19,11 @@
   },
   "dependencies": {
     "@aligent/microservice-util-lib": "^1.7.0",
-    "@aws-lambda-powertools/logger": "^2.36.0"
+    "@aws-lambda-powertools/logger": "^2.36.0",
+    "@aws-lambda-powertools/parameters": "^2.36.0",
+    "@aws-sdk/client-appconfigdata": "^3.1160.0",
+    "@aws-sdk/client-secrets-manager": "^3.1160.0",
+    "@aws-sdk/client-ssm": "^3.1160.0"
   },
   "devDependencies": {
     "@aligent/cdk-aspects": "^0.8.1",

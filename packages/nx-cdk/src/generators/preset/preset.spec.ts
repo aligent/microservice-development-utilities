@@ -1,4 +1,4 @@
-import { Tree, readNxJson, visitNotIgnoredFiles } from '@nx/devkit';
+import { Tree, readJson, readNxJson, visitNotIgnoredFiles } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { execFileSync } from 'node:child_process';
 
@@ -113,11 +113,36 @@ describe('preset generator', () => {
         expect(packageJson).toContain('@aligent/vite-plugin-handler');
     });
 
-    it('should include @aws-lambda-powertools/logger in generated dependencies', async () => {
+    describe.each([true, false])('runtime dependencies when example is %s', example => {
+        it.each([
+            '@aws-lambda-powertools/logger',
+            '@aws-lambda-powertools/parameters',
+            '@aws-sdk/client-appconfigdata',
+            '@aws-sdk/client-secrets-manager',
+            '@aws-sdk/client-ssm',
+        ])('should include %s in generated dependencies', async dependency => {
+            await presetGenerator(tree, { ...options, example });
+
+            const { dependencies } = readJson<{ dependencies: Record<string, string> }>(
+                tree,
+                'package.json'
+            );
+            expect(dependencies[dependency]).toBeTypeOf('string');
+        });
+    });
+
+    it('should keep every generated Powertools dependency on the same version range', async () => {
         await presetGenerator(tree, options);
 
-        const packageJson = JSON.parse(tree.read('package.json', 'utf-8') ?? '{}');
-        expect(packageJson.dependencies).toHaveProperty('@aws-lambda-powertools/logger');
+        const { dependencies } = readJson<{ dependencies: Record<string, string> }>(
+            tree,
+            'package.json'
+        );
+        const powertoolsRanges = Object.entries(dependencies)
+            .filter(([name]) => name.startsWith('@aws-lambda-powertools/'))
+            .map(([, range]) => range);
+        expect(powertoolsRanges).not.toEqual([]);
+        expect(new Set(powertoolsRanges).size).toBe(1);
     });
 
     describe('generated CDK application', () => {

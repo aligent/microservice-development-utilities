@@ -46,7 +46,7 @@ The preset generator scaffolds:
   - `vitest.global.setup.mjs` - Global Vitest setup
   - `tsconfig.json` - Root TypeScript configuration (solution file: `files: []` plus project references)
   - `nx.json` - Nx workspace configuration. Its `typecheck` target default runs `tsc --build --emitDeclarationOnly`, so each project's `tsconfig.json` (including its test files) is checked. Without it, Nx 24 infers `tsc --noEmit` against `tsconfig.lib.json`, which leaves the tests out
-  - `package.json` - Project dependencies and scripts
+  - `package.json` - Project dependencies and scripts. Includes [`@aws-lambda-powertools/parameters`](https://docs.aws.amazon.com/powertools/typescript/latest/features/parameters/) by default, with the AWS SDK clients its providers need, so services can read SSM Parameter Store, Secrets Manager and AppConfig values at runtime without adding a package first
   - `cdk-config.yml` - CDK configuration
   - `LICENSE` - Project license
 
