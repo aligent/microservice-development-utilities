@@ -9,6 +9,13 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+<%_ if (appConfig) { _%>
+    "./app-config": {
+      "types": "./src/app-config.ts",
+      "import": "./src/app-config.ts",
+      "default": "./src/app-config.ts"
+    },
+<%_ } _%>
     "./package.json": "./package.json"
   },
   "nx": {

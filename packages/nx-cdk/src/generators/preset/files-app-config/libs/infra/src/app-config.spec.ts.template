@@ -1,0 +1,50 @@
+import { App, Stack, Stage } from 'aws-cdk-lib';
+import { Match, Template } from 'aws-cdk-lib/assertions';
+import { describe, expect, it } from 'vitest';
+import { ServiceAppConfig } from './app-config';
+import { SharedInfraStack } from './index';
+
+function synthService() {
+    const stage = new Stage(new App(), 'dev');
+    const sharedInfra = new SharedInfraStack(stage, 'shared-infra');
+    const service = new Stack(stage, 'my-service');
+
+    const appConfig = new ServiceAppConfig(service, 'AppConfig', {
+        serviceName: 'my-service',
+        applicationId: sharedInfra.getProps().appConfigApplicationId,
+    });
+
+    return { service, appConfig, template: Template.fromStack(service) };
+}
+
+describe('ServiceAppConfig', () => {
+    it('adds an Environment named after the service to the shared Application', () => {
+        const { template } = synthService();
+
+        template.resourceCountIs('AWS::AppConfig::Environment', 1);
+        template.hasResourceProperties('AWS::AppConfig::Environment', {
+            Name: 'my-service',
+            ApplicationId: { 'Fn::ImportValue': Match.stringLikeRegexp('AppConfigApplication') },
+        });
+    });
+
+    it("exposes the Environment's ID", () => {
+        const { service, appConfig, template } = synthService();
+        const [environmentLogicalId] = Object.keys(
+            template.findResources('AWS::AppConfig::Environment')
+        );
+
+        expect(service.resolve(appConfig.environmentId)).toEqual({ Ref: environmentLogicalId });
+    });
+
+    it.each([
+        'AWS::AppConfig::ConfigurationProfile',
+        'AWS::AppConfig::HostedConfigurationVersion',
+        'AWS::AppConfig::Deployment',
+        'AWS::AppConfig::DeploymentStrategy',
+    ])('creates no %s, so CDK never overwrites values set in the console', resourceType => {
+        const { template } = synthService();
+
+        template.resourceCountIs(resourceType, 0);
+    });
+});

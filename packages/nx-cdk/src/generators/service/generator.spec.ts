@@ -171,6 +171,59 @@ describe('service generator', () => {
         expect(handler).toContain('logger.info(');
     });
 
+    describe.each([true, false])('appConfig option when example is %s', example => {
+        beforeEach(() => {
+            tree.write('libs/infra/src/app-config.ts', 'export class ServiceAppConfig {}');
+        });
+
+        it('should give the service an AppConfig Environment when on', async () => {
+            await serviceGenerator(tree, { name: 'order-sync', example, appConfig: true });
+
+            const stack = tree.read('services/order-sync/src/index.ts', 'utf-8');
+            expect(stack).toContain("import { ServiceAppConfig } from '@libs/infra/app-config';");
+            expect(stack).toContain("new ServiceAppConfig(this, 'AppConfig', {");
+            expect(stack).toContain('serviceName: ORDER_SYNC.NAME');
+            expect(stack).toContain('applicationId: props.appConfigApplicationId');
+        });
+
+        it('should point the service README at the AppConfig docs when on', async () => {
+            await serviceGenerator(tree, { name: 'order-sync', example, appConfig: true });
+
+            expect(tree.read('services/order-sync/README.md', 'utf-8')).toContain(
+                'Runtime Configuration (AppConfig)'
+            );
+        });
+
+        it('should leave AppConfig out of the service when off', async () => {
+            await serviceGenerator(tree, { name: 'order-sync', example });
+
+            expect(tree.read('services/order-sync/src/index.ts', 'utf-8')).not.toMatch(
+                /appconfig/i
+            );
+            expect(tree.read('services/order-sync/README.md', 'utf-8')).not.toMatch(/appconfig/i);
+        });
+
+        it.each(['src/index.ts', 'README.md'])(
+            'should leave no stray blank lines in %s when off',
+            async file => {
+                await serviceGenerator(tree, { name: 'order-sync', example });
+
+                expect(tree.read(`services/order-sync/${file}`, 'utf-8')).not.toMatch(
+                    /\n\s*\n\s*\n/
+                );
+            }
+        );
+
+        it('should throw when the workspace has no AppConfig API', async () => {
+            tree.delete('libs/infra/src/app-config.ts');
+
+            await expect(
+                serviceGenerator(tree, { name: 'order-sync', example, appConfig: true })
+            ).rejects.toThrow('libs/infra/src/app-config.ts');
+            expect(tree.exists('services/order-sync')).toBe(false);
+        });
+    });
+
     describe('@nx/vitest plugin', () => {
         function vitestPluginEntries() {
             return (readNxJson(tree)?.plugins ?? []).filter(

@@ -1,4 +1,7 @@
 import { SharedInfraProps } from '@libs/infra';
+<%_ if (appConfig) { _%>
+import { ServiceAppConfig } from '@libs/infra/app-config';
+<%_ } _%>
 import { Stack, StackProps, Stage, Tags } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { NodejsFunctionFromEntry } from '@aligent/cdk-nodejs-function-from-entry';
@@ -31,6 +34,14 @@ export class <%= stack %> extends Stack {
         }
 
         Tags.of(this).add('SERVICE', id);
+<%_ if (appConfig) { _%>
+
+        // See "Runtime Configuration (AppConfig)" in libs/infra/README.md
+        new ServiceAppConfig(this, 'AppConfig', {
+            serviceName: <%= constant %>.NAME,
+            applicationId: props.appConfigApplicationId,
+        });
+<%_ } _%>
 
         const exampleLambda = new NodejsFunctionFromEntry(this, 'ExampleLambda', {
             baseDir: import.meta.dirname,

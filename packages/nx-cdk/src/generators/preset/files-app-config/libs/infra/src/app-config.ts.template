@@ -1,0 +1,31 @@
+import { Application, Environment } from 'aws-cdk-lib/aws-appconfig';
+import { Construct } from 'constructs';
+
+export interface ServiceAppConfigProps {
+    /** Names the service's Environment, e.g. the service stack's `NAME` constant */
+    readonly serviceName: string;
+    /** `appConfigApplicationId` from `SharedInfraProps` */
+    readonly applicationId: string;
+}
+
+/**
+ * A service's AWS AppConfig Environment in the stage's shared Application.
+ *
+ * CDK creates the Environment only. Profiles, versions and deployments are added in the
+ * console or CLI, see "Runtime Configuration (AppConfig)" in the README.
+ */
+export class ServiceAppConfig extends Construct {
+    /** Pass this to other resources, never the Environment's name: the resource prefix aspect renames it */
+    readonly environmentId: string;
+
+    constructor(scope: Construct, id: string, props: ServiceAppConfigProps) {
+        super(scope, id);
+
+        const environment = new Environment(this, 'Environment', {
+            application: Application.fromApplicationId(this, 'Application', props.applicationId),
+            environmentName: props.serviceName,
+            description: `Runtime configuration for the ${props.serviceName} service`,
+        });
+        this.environmentId = environment.environmentId;
+    }
+}

@@ -91,8 +91,23 @@ function ensureVitestPlugin(tree: Tree): GeneratorCallback | undefined {
     return addDependenciesToPackageJson(tree, {}, { '@nx/vitest': nxVersion });
 }
 
+const APP_CONFIG_API_PATH = 'libs/infra/src/app-config.ts';
+
+function assertWorkspaceHasAppConfig(tree: Tree) {
+    if (!tree.exists(APP_CONFIG_API_PATH)) {
+        throw new Error(
+            `The appConfig option needs ${APP_CONFIG_API_PATH}, which the preset generates with its appConfig option.`
+        );
+    }
+}
+
 export async function serviceGenerator(tree: Tree, options: ServiceGeneratorSchema) {
     assertValidServiceName(options.name);
+
+    const appConfig = options.appConfig ?? false;
+    if (appConfig) {
+        assertWorkspaceHasAppConfig(tree);
+    }
 
     const projectRoot = `${SERVICES_FOLDER}/${options.name}`;
     const nameParts = splitInputName(options.name);
@@ -106,6 +121,7 @@ export async function serviceGenerator(tree: Tree, options: ServiceGeneratorSche
 
     const templateVars = {
         ...options,
+        appConfig,
         serviceName: nameParts.join(' '),
         constant,
         stack,

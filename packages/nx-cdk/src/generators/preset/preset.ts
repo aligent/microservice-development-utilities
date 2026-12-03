@@ -40,7 +40,12 @@ export async function presetGenerator(tree: Tree, options: PresetGeneratorSchema
         generateFiles(tree, join(__dirname, 'files-app-config'), '.', templateVars);
     }
 
-    updateNxJson(tree, { ...NX_JSON });
+    updateNxJson(tree, {
+        ...NX_JSON,
+        ...(templateVars.appConfig && {
+            generators: { '@aligent/nx-cdk:service': { appConfig: true } },
+        }),
+    });
 
     const packageJson = constructPackageJsonFile({
         name: options.name,

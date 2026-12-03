@@ -1,4 +1,7 @@
 import { type SharedInfraProps } from '@libs/infra';
+<%_ if (appConfig) { _%>
+import { ServiceAppConfig } from '@libs/infra/app-config';
+<%_ } _%>
 import { Stack, type StackProps, Stage, Tags } from 'aws-cdk-lib';
 import { type Construct } from 'constructs';
 
@@ -44,5 +47,13 @@ export class <%= stack %> extends Stack {
         }
 
         Tags.of(this).add('SERVICE', id);
+<%_ if (appConfig) { _%>
+
+        // See "Runtime Configuration (AppConfig)" in libs/infra/README.md
+        new ServiceAppConfig(this, 'AppConfig', {
+            serviceName: <%= constant %>.NAME,
+            applicationId: props.appConfigApplicationId,
+        });
+<%_ } _%>
     }
 }

@@ -141,6 +141,26 @@ describe('remove generator', () => {
         expect(tsconfig.references).toContainEqual({ path: './services/orders' });
     });
 
+    it("should leave no reference to the service's AppConfig Environment", async () => {
+        tree.write('libs/infra/src/app-config.ts', 'export class ServiceAppConfig {}');
+        await serviceGenerator(tree, { name: 'companies', appConfig: true });
+        await serviceGenerator(tree, { name: 'orders', appConfig: true });
+
+        await removeGenerator(tree, { name: 'companies', forceRemove: true });
+
+        const filesReferencingService: string[] = [];
+        devkit.visitNotIgnoredFiles(tree, '.', path => {
+            const content = tree.read(path, 'utf-8') ?? '';
+            if (/companies/i.test(content)) {
+                filesReferencingService.push(path);
+            }
+        });
+        expect(filesReferencingService).toEqual([]);
+        expect(tree.read('services/orders/src/index.ts', 'utf-8')).toContain(
+            'new ServiceAppConfig('
+        );
+    });
+
     it('should handle removal when service-stacks.ts does not exist', async () => {
         tree.delete('application/lib/service-stacks.ts');
         tree.write('services/companies/package.json', '{}');

@@ -11,7 +11,7 @@ This library exports a `SharedInfraStack` that manages shared infrastructure res
 This `SharedInfraStack` provides:
 
 <%_ if (appConfig) { _%>
-- **AppConfig Application**: The stage's AWS AppConfig Application (`appConfigApplicationId`), see [Runtime Configuration (AppConfig)](#runtime-configuration-appconfig)
+- **AppConfig Application**: The stage's AWS AppConfig Application (`appConfigApplicationId`). `ServiceAppConfig` adds a service's Environment to it, see [Runtime Configuration (AppConfig)](#runtime-configuration-appconfig)
 
 <%_ } _%>
 <!-- List your shared resources here. For example:
@@ -90,6 +90,89 @@ CDK creates the Application only. Configuration profiles, versions and deploymen
 #### Do Not Rename the Application
 
 The Application's construct id (`AppConfigApplication` in `SharedInfraStack`) is pinned. Renaming it makes CloudFormation replace the Application: service stacks import its ID as a CloudFormation export, so the deploy fails while they still use it, and the profiles and values added under the old Application do not move to the new one. `src/index.spec.ts` fails if the Application's logical ID changes.
+
+#### Service Environments
+
+Each service gets its own Environment in the shared Application, named after the service. An Environment runs one deployment at a time, so giving each service its own keeps one service's rollout from blocking another's. The service generator adds this to each new service stack:
+
+```typescript
+import { ServiceAppConfig } from '@libs/infra/app-config';
+
+new ServiceAppConfig(this, 'AppConfig', {
+  serviceName: MY_SERVICE.NAME,
+  applicationId: props.appConfigApplicationId,
+});
+```
+
+- Assign it (`const appConfig = new ServiceAppConfig(...)`) and pass `appConfig.environmentId` to other resources, never the Environment's name. The resource prefix aspect renames the Environment to `<prefix>-<service-name>` after construction, so a name built at synth time doesn't match the deployed one.
+- Don't rename the `AppConfig` construct id in a deployed service. CloudFormation replaces the Environment, and the new one serves nothing until every profile is deployed to it again.
+
+#### Adding Values
+
+A value lives in a configuration profile. Profiles belong to the shared Application and are deployed to a service's Environment. Profile names are not prefixed and every service shares the Application, so start each profile name with the service name (`<service-name>-flags`, `<service-name>-settings`).
+
+| Profile type | Use for | Notes |
+| --- | --- | --- |
+| Feature flags (`AWS.AppConfig.FeatureFlags`) | On/off switches, with optional attributes | Edited in a form in the console. A function receives the flag values only (`{"newCheckout":{"enabled":false}}`), not their definitions |
+| Freeform (`AWS.Freeform`) | JSON, YAML or text documents: throttles, allow and block lists, log levels | Add a JSON Schema validator to reject malformed values |
+
+In the console (AWS AppConfig, in the stage's account and region):
+
+1. Open the Application `<prefix>-app-config`. `<prefix>` is the `ResourcePrefixAspect` prefix from `application/bin/main.ts` (`<application-name>-<stage>`).
+2. Create a configuration profile: choose feature flag or freeform, name it, and choose an AWS AppConfig hosted configuration. Add validators to a freeform profile here.
+3. Save the value as a new version.
+4. Start a deployment: choose the service's Environment (`<prefix>-<service-name>`), the version, and a deployment strategy (see [A Deployment Blocks the Environment](#a-deployment-blocks-the-environment)).
+
+With the AWS CLI:
+
+```bash
+# IDs of the Application and the service's Environment
+aws appconfig list-applications --query "Items[?Name=='<prefix>-app-config'].Id" --output text
+aws appconfig list-environments --application-id <application-id> \
+  --query "Items[?Name=='<prefix>-<service-name>'].Id" --output text
+
+# Create a freeform profile (once)
+aws appconfig create-configuration-profile --application-id <application-id> \
+  --name <service-name>-settings --location-uri hosted --type AWS.Freeform
+
+# Create a version holding the new value. It prints the VersionNumber;
+# version.json receives a copy of the stored content
+aws appconfig create-hosted-configuration-version --application-id <application-id> \
+  --configuration-profile-id <profile-id> --content-type application/json \
+  --content fileb://settings.json version.json
+
+# Deploy that version to the service's Environment. <strategy-id> is a predefined
+# strategy name (AppConfig.AllAtOnce) or the Id from create-deployment-strategy
+aws appconfig start-deployment --application-id <application-id> \
+  --environment-id <environment-id> --configuration-profile-id <profile-id> \
+  --configuration-version <version-number> --deployment-strategy-id <strategy-id>
+```
+
+For a feature-flag profile, create it with `--type AWS.AppConfig.FeatureFlags` and write versions in the [feature flag format](https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-type-reference-feature-flags.html). The console is simpler for flags.
+
+#### When a Change Takes Effect
+
+A change is a new version plus a deployment: saving a version alone changes nothing a function reads. Once the deployment starts, a running function gets the new value after the strategy's deployment duration plus the AppConfig Lambda extension's poll interval. In testing, a change deployed with `AppConfig.AllAtOnce` reached a running Lambda in about 18 to 27 seconds with a 15 second poll interval. The extension polls every 45 seconds by default, so expect up to about 45 seconds after the strategy's deployment duration.
+
+#### A Deployment Blocks the Environment
+
+A deployment lasts its strategy's deployment duration plus its bake time, and the Environment accepts no other deployment until it finishes. `AppConfig.AllAtOnce` bakes for 10 minutes, so for 10 minutes after a deployment any other deployment to the same Environment, even of a different profile, fails with a conflict (`currently has a state of DEPLOYING`). Other services have their own Environments and are not affected.
+
+The bake is when AppConfig rolls a deployment back on a CloudWatch alarm, and service Environments have no alarms configured, so the bake only delays the next deployment. To flip a flag soon after another change, create a no-bake strategy once per stage account and choose it when deploying:
+
+```bash
+aws appconfig create-deployment-strategy --name no-bake \
+  --deployment-duration-in-minutes 0 --final-bake-time-in-minutes 0 \
+  --growth-factor 100 --growth-type LINEAR --replicate-to NONE
+```
+
+#### Validators Run at Deployment
+
+A validator (JSON Schema or Lambda) checks a value when a deployment starts, not when a version is created. A bad value can be saved as a version, but its deployment is rejected with the validation error, so it never reaches a function. Deploy a corrected version instead.
+
+#### Removing a Service
+
+`remove-service` takes the service's stack out of the CDK app. Deleting the deployed stack (for example with `cdk destroy`) deletes its Environment. The service's profiles and their versions belong to the shared Application, so they are left behind: delete them in the console (versions first, then the profile) once nothing reads them. If AppConfig deletion protection is turned on for the account, AppConfig refuses to delete an Environment or profile that served a value within the account's protection period, so delete them once the service has stopped reading.
 <%_ } _%>
 
 ## Technical Decisions

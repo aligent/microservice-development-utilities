@@ -20,6 +20,11 @@
             "description": "Generate example code with sample resources",
             "default": false,
             "x-prompt": "Would you like to generate example code with sample resources?"
+        },
+        "appConfig": {
+            "type": "boolean",
+            "description": "Give the service an AWS AppConfig Environment in the stage's shared Application. Workspaces generated with the preset's appConfig option turn this on by default in nx.json",
+            "default": false
         }
     },
     "required": ["name"]

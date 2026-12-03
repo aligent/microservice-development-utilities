@@ -207,7 +207,12 @@ describe('preset generator', () => {
     });
 
     describe.each([true, false])('appConfig option when example is %s', example => {
-        const APP_CONFIG_FILES = ['libs/infra/src/index.spec.ts', 'libs/infra/vite.config.mjs'];
+        const APP_CONFIG_FILES = [
+            'libs/infra/src/app-config.ts',
+            'libs/infra/src/app-config.spec.ts',
+            'libs/infra/src/index.spec.ts',
+            'libs/infra/vite.config.mjs',
+        ];
 
         function readAllFiles(generated: Tree) {
             const files: Record<string, string | null> = {};
@@ -237,6 +242,7 @@ describe('preset generator', () => {
 
             expect(APP_CONFIG_FILES.filter(file => tree.exists(file))).toEqual([]);
             expect(tree.read('libs/infra/src/index.ts', 'utf-8')).not.toMatch(/appconfig/i);
+            expect(tree.read('libs/infra/package.json', 'utf-8')).not.toContain('app-config');
             expect(tree.read('libs/infra/README.md', 'utf-8')).not.toContain('AppConfig');
         });
 
@@ -276,14 +282,48 @@ describe('preset generator', () => {
             expect(getProps).toContain('appConfigApplicationId:');
         });
 
-        it.each(['Runtime Configuration (AppConfig)', 'Where Values Belong', 'Do Not Rename'])(
-            'should document "%s" in the infra README when on',
-            async heading => {
-                await presetGenerator(tree, { ...options, example, appConfig: true });
+        it('should give generated services an AppConfig Environment by default when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
 
-                expect(tree.read('libs/infra/README.md', 'utf-8')).toContain(heading);
-            }
-        );
+            expect(readNxJson(tree)?.generators).toEqual({
+                '@aligent/nx-cdk:service': { appConfig: true },
+            });
+        });
+
+        it('should leave the service generator defaults alone when off', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: false });
+
+            expect(readNxJson(tree)?.generators).toBeUndefined();
+        });
+
+        it('should export the Environment API from the infra library when on', async () => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            expect(readJson(tree, 'libs/infra/package.json').exports['./app-config']).toEqual({
+                types: './src/app-config.ts',
+                import: './src/app-config.ts',
+                default: './src/app-config.ts',
+            });
+            expect(tree.read('libs/infra/src/app-config.spec.ts', 'utf-8')).toContain(
+                "'AWS::AppConfig::Environment'"
+            );
+        });
+
+        it.each([
+            'Runtime Configuration (AppConfig)',
+            'Where Values Belong',
+            'Do Not Rename',
+            'Service Environments',
+            'Adding Values',
+            'When a Change Takes Effect',
+            'A Deployment Blocks the Environment',
+            'Validators Run at Deployment',
+            'Removing a Service',
+        ])('should document "%s" in the infra README when on', async heading => {
+            await presetGenerator(tree, { ...options, example, appConfig: true });
+
+            expect(tree.read('libs/infra/README.md', 'utf-8')).toContain(heading);
+        });
     });
 
     it('should only list root config files in the README that were generated', async () => {
