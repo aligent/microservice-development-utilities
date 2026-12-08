@@ -182,6 +182,47 @@ if (isHttpResponseError<ApiError>(error, isApiError)) {
 
 `isBody` accepts any matching type guard, so you can hand-write one or adapt a validator from a schema library (e.g. a Zod schema's `.safeParse(body).success`, or an ArkType type's `.allows(body)`).
 
+The request and response snapshots on the error have credentials redacted (see [Credential Redaction](#credential-redaction)), so `logger.error('Request failed', error.toJson())` is safe to log. `throwOnNotOk` accepts options to adjust this:
+
+```ts
+client.use(
+  throwOnNotOk({
+    allowHeaders: ['X-Tenant'], // keep these request header values
+    redactKeys: ['pin'],        // also redact these query/body keys and response headers
+    captureBodies: false,       // leave request and response bodies out of the error
+  }),
+);
+```
+
+## Logging
+
+`logMiddleware(clientName, logger, logLevel?)` logs each request (method, URL, openapi-fetch `params`, body) and response (status, content type, body) through a Powertools logger. It never logs headers. The third argument is either a log level (`'INFO'` by default) or an options object:
+
+```ts
+client.use(
+  logMiddleware('MyApi', logger, {
+    logLevel: 'DEBUG',
+    allowHeaders: ['X-Tenant'], // header values in `params` to keep
+    redactKeys: ['pin'],        // also redact these query and body keys
+    logBody: true,              // set false to leave bodies out of the logs
+    maxBodyLength: 2_000,       // truncate longer bodies (unlimited by default)
+  }),
+);
+```
+
+## Credential Redaction
+
+`HttpResponseError` (thrown by `throwOnNotOk`) and `logMiddleware` replace sensitive values with `[REDACTED]` before storing or logging them. Keys and header names are kept, so you can still see what was sent.
+
+- **Request headers** are redacted unless allowlisted: `accept`, `accept-encoding`, `accept-language`, `cache-control`, `content-encoding`, `content-language`, `content-length`, `content-type`, `user-agent`, `x-correlation-id` and `x-request-id` keep their values. This covers `Authorization` and any custom credential header (including the one set by `apiKeyAuthMiddleware`) with no configuration. Widen it with `allowHeaders`.
+- **Query parameters** (in the URL and `params`), **body keys** (JSON at any depth, and form-encoded bodies) and **response headers** are redacted when their name contains `token`, `secret`, `passw`, `pwd`, `api-key`/`api_key`/`apikey`, `access-key`, `private-key`, `credential`, `signature`, `authorization` or `cookie`, or is exactly `key` or `sig` (case-insensitive, `_` and `-` treated alike), e.g. `access_token`, `client_secret`, `password`, `Set-Cookie`. Under a matching key, nested objects and arrays keep their shape and only their leaf values are redacted. Add names with `redactKeys`.
+- Userinfo in a URL (`https://user:pass@host`) is dropped.
+- Raw XML, plain-text and binary bodies are not inspected. XML converted to JSON by `parseXmlResponse` is. If such an API sends credentials in the body, turn body capture off with `captureBodies: false` / `logBody: false`.
+
+If redaction itself fails, the value is replaced with `[REDACTED]` rather than kept.
+
+Request and response headers follow different rules on purpose. Request headers are allowlisted because that's where auth middlewares put credentials, often under custom names that no pattern can predict. Response headers use the name patterns instead, because callers read them from the error (`retry-after`, `link`, vendor error codes) and they rarely carry credentials.
+
 ## Peer Dependencies
 
 This package requires `@aws-lambda-powertools/logger` (^2.0.0) as a peer dependency for the `logMiddleware` function. Install it alongside this package:

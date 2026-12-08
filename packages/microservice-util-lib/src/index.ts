@@ -13,7 +13,7 @@ import {
     oAuth20AuthMiddleware,
     resignOauth10aRequest,
 } from './openapi-fetch-middlewares/authentications.js';
-import { LogMethod, logMiddleware } from './openapi-fetch-middlewares/log.js';
+import { LogMethod, LogMiddlewareOptions, logMiddleware } from './openapi-fetch-middlewares/log.js';
 import {
     createXmlParser,
     parseXmlResponse,
@@ -33,8 +33,10 @@ import type {
 } from './openapi-fetch-middlewares/types/retry.js';
 import {
     HttpResponseError,
+    HttpResponseErrorOptions,
     isHttpResponseError,
 } from './openapi-fetch-middlewares/utils/http-response-error.js';
+import type { RedactionOptions } from './openapi-fetch-middlewares/utils/redact.js';
 import remap, { ObjectMap, Remap } from './remap/remap.js';
 import { RetryFetchConfig, retryFetch } from './retry-fetch/retry-fetch.js';
 import retryWrapper, {
@@ -47,11 +49,14 @@ export type {
     Basic,
     ClientOptions,
     ErrorThrowingClient,
+    HttpResponseErrorOptions,
     LogMethod,
+    LogMiddlewareOptions,
     OAuth10a,
     OAuth20,
     ObjectMap,
     OnRetryFn,
+    RedactionOptions,
     Remap,
     RetryConditionFn,
     RetryContext,
