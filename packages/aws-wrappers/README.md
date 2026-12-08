@@ -10,6 +10,8 @@ npm install @aligent/aws-wrappers
 
 Requires **Node 20 or later**, the minimum the underlying `@aws-sdk/*` v3 clients support. The package is compiled to ES2022 and ships native `class` declarations, so older runtimes fail at import time with a syntax error rather than degrading gracefully.
 
+Import services from the main entry (`@aligent/aws-wrappers`). Each service is published as its own side-effect-free module, so a bundled Lambda includes only the services it imports and their SDK clients.
+
 ## Conventions
 
 Every wrapper takes the same optional constructor options:
