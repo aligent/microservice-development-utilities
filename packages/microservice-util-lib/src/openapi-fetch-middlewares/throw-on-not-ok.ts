@@ -1,5 +1,5 @@
 import type { Middleware } from 'openapi-fetch';
-import { HttpResponseError } from './utils/http-response-error.js';
+import { HttpResponseError, type HttpResponseErrorOptions } from './utils/http-response-error.js';
 
 /**
  * Throws an {@link HttpResponseError} when a response has a non-OK status (i.e. not 2xx).
@@ -15,13 +15,21 @@ import { HttpResponseError } from './utils/http-response-error.js';
  * // logMiddleware logs the 500, then throwOnNotOk raises it to the caller
  * client.use(throwOnNotOk(), logMiddleware('MyApi', logger));
  *
+ * The thrown error's request and response snapshots have credentials redacted
+ * (see {@link HttpResponseError}). Options widen the request-header allowlist,
+ * add names to redact, or leave bodies out:
+ *
+ * @example
+ * client.use(throwOnNotOk({ allowHeaders: ['X-Tenant'], redactKeys: ['pin'] }));
+ *
+ * @param options - Redaction and body-capture options.
  * @returns {Middleware} The middleware for throwing on non-OK responses.
  */
-export function throwOnNotOk(): Middleware {
+export function throwOnNotOk(options: HttpResponseErrorOptions = {}): Middleware {
     return {
         async onResponse({ request, response }) {
             if (!response.ok) {
-                throw await HttpResponseError.create(response, request);
+                throw await HttpResponseError.create(response, request, options);
             }
 
             return response;

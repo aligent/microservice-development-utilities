@@ -1,4 +1,21 @@
 import { parseBody } from './body-parser.js';
+import {
+    redactBody,
+    redactData,
+    redactRequestHeaders,
+    redactResponseHeaders,
+    redactUrl,
+    type RedactionOptions,
+} from './redact.js';
+
+/** Options for {@link HttpResponseError.create} and `throwOnNotOk`. */
+export interface HttpResponseErrorOptions extends RedactionOptions {
+    /**
+     * Whether to read and keep the request and response bodies.
+     * Defaults to `true`; when `false` both bodies are `null`.
+     */
+    readonly captureBodies?: boolean;
+}
 
 /**
  * Serializable snapshot of an HTTP request.
@@ -35,6 +52,17 @@ export interface HttpResponseData<TBody = unknown> {
  * Stores pre-read, serializable snapshots of the request and response
  * rather than raw Request/Response objects, ensuring bodies are always
  * available for logging and debugging.
+ *
+ * Credentials are redacted from the snapshots before they are stored
+ * (redacted values become `[REDACTED]`; keys are kept):
+ * - request headers: every value except an allowlist of diagnostic headers
+ *   (`content-type`, `accept`, `user-agent`, `x-request-id`, …);
+ * - query parameters, body keys and response headers whose names contain
+ *   `token`, `secret`, `passw`, `api-key`/`api_key`/`apikey`, `signature`,
+ *   `authorization` or `cookie`.
+ *
+ * See {@link HttpResponseErrorOptions} to widen the allowlist, add names, or
+ * leave bodies out entirely.
  *
  * @typeParam TBody - The expected shape of the parsed response body.
  *   Defaults to `unknown`. The body is cast to this type at creation
@@ -84,34 +112,44 @@ export class HttpResponseError<TBody = unknown> extends Error {
      *   The parsed body is cast to this type without runtime validation.
      * @param response - The raw {@link Response} to snapshot.
      * @param request - The raw {@link Request} to snapshot.
+     * @param options - Redaction and body-capture options.
      */
     static async create<TBody = unknown>(
         response: Response,
-        request: Request
+        request: Request,
+        options: HttpResponseErrorOptions = {}
     ): Promise<HttpResponseError<TBody>> {
+        const { captureBodies = true } = options;
         const url = new URL(request.url);
+        const requestContentType = request.headers.get('content-type');
+        const responseContentType = response.headers.get('content-type');
 
         // If request.bodyUsed is true then it can't be cloned and will throw a type error
-        const requestBody = request.bodyUsed
-            ? null
-            : await parseBody(request.clone(), request.headers.get('content-type'));
-        const responseBody = response.bodyUsed
-            ? null
-            : await parseBody(response.clone(), response.headers.get('content-type'));
+        const requestBody =
+            !captureBodies || request.bodyUsed
+                ? null
+                : await parseBody(request.clone(), requestContentType);
+        const responseBody =
+            !captureBodies || response.bodyUsed
+                ? null
+                : await parseBody(response.clone(), responseContentType);
 
         const requestData: HttpRequestData = {
             method: request.method,
-            url: request.url,
-            params: Object.fromEntries(url.searchParams.entries()),
-            headers: Object.fromEntries(request.headers.entries()),
-            body: requestBody,
+            url: redactUrl(request.url, options),
+            params: redactData(Object.fromEntries(url.searchParams.entries()), options) as Record<
+                string,
+                string
+            >,
+            headers: redactRequestHeaders(request.headers, options),
+            body: redactBody(requestBody, requestContentType, options),
         };
 
         const responseData: HttpResponseData<TBody> = {
             status: response.status,
             statusText: response.statusText,
-            headers: Object.fromEntries(response.headers.entries()),
-            body: responseBody as TBody,
+            headers: redactResponseHeaders(response.headers, options),
+            body: redactBody(responseBody, responseContentType, options) as TBody,
         };
 
         return new HttpResponseError<TBody>(requestData, responseData);
