@@ -1,6 +1,6 @@
 {
   "name": "@aligent/aws-wrappers",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Opinionated AWS SDK wrappers with Powertools logging and X-Ray tracing",
   "engines": {
     "node": ">=20"
@@ -8,6 +8,7 @@
   "main": "./cjs/index.cjs",
   "module": "./esm/index.mjs",
   "types": "./cjs/src/index.d.ts",
+  "sideEffects": false,
   "exports": {
     ".": {
       "import": {

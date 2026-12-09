@@ -33,19 +33,37 @@ The package is **dual-published** as both CommonJS and ES modules via `@nx/rollu
 ```
 dist/
 ├── cjs/                # CommonJS build (format: 'cjs', entryFileNames: '[name].cjs')
-│   ├── index.cjs
+│   ├── index.cjs       # main entry: re-exports from the per-module files below
 │   ├── testing.cjs     # `./testing` subpath entry
-│   ├── src/            # per-module .d.ts tree
-│   └── package.json    # {"type":"commonjs"} sidecar, auto-written by withNx
+│   ├── <service>/<service>.cjs
+│   ├── util/*.cjs
+│   └── src/            # per-module .d.ts tree
 ├── esm/                # ES modules build (format: 'esm', entryFileNames: '[name].mjs')
 │   ├── index.mjs
-│   ├── testing.mjs     # `./testing` subpath entry
-│   ├── src/            # per-module .d.ts tree
-│   └── package.json    # {"type":"module"} sidecar, auto-written by withNx
+│   ├── testing.mjs
+│   ├── <service>/<service>.mjs
+│   ├── util/*.mjs
+│   └── src/
 ├── package.json        # publishable manifest, `exports` map routes consumers
 ├── README.md
 └── docs/
 ```
+
+### Tree shaking
+
+Both builds set `preserveModules` (with `preserveModulesRoot: 'src'`), so every source file is its own output module, and `package.json` declares `"sideEffects": false`. Together they let a consumer's bundler drop every service the handler doesn't import, along with its SDK client. Neither works alone:
+
+- A single bundled `index.mjs` is one module, so the flag has nothing to skip. Unused classes inside it are dropped, but their SDK imports stay wherever the SDK package doesn't declare itself side-effect free. `@aws-sdk/lib-dynamodb` doesn't, so a single-file build makes every bundled Lambda carry the DynamoDB client (about 110 KiB minified), whichever service it uses.
+- Per-module output without the flag leaves the bundler assuming each module has side effects, so it keeps all of them.
+
+The flag is only true while no module does work at import time: keep source modules to declarations (no top-level calls, no module-level `new`). A bundler trusting the flag drops such code silently, so consumers' Lambdas would skip it with no error.
+
+`src/tree-shaking.test.ts` bundles two handlers from source:
+
+- **An SSM-only handler, trusting the flag** as a consumer's bundler does. It fails if any other service's SDK client comes along, which catches a removed flag or a cross-service import. It cannot see import-time code, because the flag tells the bundler to drop it.
+- **A handler that imports both entries (`index.ts`, `testing/testing.ts`) and uses nothing, ignoring the flag** with dependencies treated as pure, so the bundler analyses each module itself. Since nothing is used, it fails if any package module still renders code, which catches import-time code anywhere in `src/` that would make the flag a lie. Vite's resolver tags each module with the `package.json` `sideEffects` value, and that tag beats `treeshake.moduleSideEffects`, so the test overrides it per module from a `transform` hook. `chunk.modules` omits modules that render nothing, so the hook also records what it analysed, and the test asserts that list is populated before trusting an empty result.
+
+Both bundle from `src/`, not `dist/`, so neither catches a build that stops preserving modules; don't remove `preserveModules` from `rollup.config.mjs`.
 
 The `package-dist` target (see `project.json`) copies the source `package.json`, `README.md`, and `docs/` into `dist/` so `nx-release-publish` has a complete publishable manifest at `{projectRoot}/dist`. `build` `dependsOn` `package-dist` so the copy runs before rollup.
 
@@ -74,7 +92,7 @@ This setup is the recommended template for any new package in this monorepo that
 
 - Single source `tsconfig.lib.json` instead of one per format.
 - Idiomatic Nx — `@nx/rollup/plugin` infers the build target so `project.json` stays small.
-- The compiled JS is bundled per format, so consumers download one file per entry instead of a tree of transpiled modules.
+- Rollup handles the per-format output naming, externals and the `.d.ts` tree from one config. Use `preserveModules` plus `"sideEffects": false` (see "Tree shaking" above) when consumers import only part of the package.
 
 ## Locked-in conventions
 

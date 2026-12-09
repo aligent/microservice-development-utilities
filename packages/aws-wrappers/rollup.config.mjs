@@ -10,13 +10,17 @@ const baseOptions = {
     assets: [],
 };
 
+// One output module per source file, so with `"sideEffects": false` a consumer's
+// bundler drops the services (and their SDK clients) it never imports.
+const preserveModulesOutput = { preserveModules: true, preserveModulesRoot: 'src' };
+
 export default [
     withNx(
         { ...baseOptions, outputPath: './dist/esm', format: ['esm'] },
-        { output: { entryFileNames: '[name].mjs', chunkFileNames: '[name].mjs' } }
+        { output: { ...preserveModulesOutput, entryFileNames: '[name].mjs', chunkFileNames: '[name].mjs' } }
     ),
     withNx(
         { ...baseOptions, outputPath: './dist/cjs', format: ['cjs'] },
-        { output: { entryFileNames: '[name].cjs', chunkFileNames: '[name].cjs' } }
+        { output: { ...preserveModulesOutput, entryFileNames: '[name].cjs', chunkFileNames: '[name].cjs' } }
     ),
 ];
