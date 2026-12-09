@@ -91,14 +91,14 @@ yarn nx g @tools/generators:package
 
 - **Admin UI is `commerce/backend-ui/2`, driven by `adminUi`.** `@adobe/aio-commerce-lib-app` 1.8.0 removed `commerce/backend-ui/1` and the `adminUiSdk` config key. Declare menu items, grid columns, mass actions and order view buttons under `adminUi` in `app.commerce.config.ts`; the lib generates `src/commerce-backend-ui-2/ext.config.yaml` and the registration action from it during `pre-app-build`. Don't hand-write either. (The public Admin UI SDK docs still describe `backend-ui/1` — that's the pre-SDK path.)
 
-- **A `.d.ts` that augments a package must import it first.** Without a top-level `import`/`export` the file is a global script, so `declare module 'pkg'` declares an *ambient* module that replaces the package's real types instead of merging with them — e.g. `Logger('name')` then fails with "This expression is not callable".
+- **A `.d.ts` that augments a package must import it first.** Without a top-level `import`/`export` the file is a global script, so `declare module 'pkg'` declares an _ambient_ module that replaces the package's real types instead of merging with them — e.g. `Logger('name')` then fails with "This expression is not callable".
 
   ```ts
   // Good — a module augmentation
   import '@adobe/aio-lib-core-logging';
 
   declare module '@adobe/aio-lib-core-logging' {
-      export type LogLevel = 'error' | 'warn' | 'info';
+    export type LogLevel = 'error' | 'warn' | 'info';
   }
   ```
 
@@ -108,6 +108,6 @@ yarn nx g @tools/generators:package
 - **Never reference client apps or client repositories** (by name, path or ticket) in anything that lands in this repo: version plans, commit messages, PR descriptions, READMEs, code comments. This is a public package; describe the change on its own terms.
 - After completing a task, search for and update any related documentation (READMEs, docs/ files, CLAUDE.md) that references the modified code before offering to commit. For larger features, treat this as an implicit final step.
 - Always run `/review` before creating a Pull Request.
-- Every PR needs a version plan in `.nx/version-plans`, including internal refactors with no consumer-visible change (use `patch` for those). Create one with `yarn release-plan` if the branch doesn't already have one. The release workflow fails a `release-pr/*` branch holding more than one version plan (plans merged to `main` from several PRs must be combined there first), so keep at most one per branch; for work split across several tickets or commits, create the plan in the final one, not per ticket.
+- Every PR that changes files under `packages/*` needs a version plan in `.nx/version-plans`, including internal refactors with no consumer-visible change (use `patch` for those). Create one with `yarn release-plan` if the branch doesn't already have one. PRs that only touch root or CI files (`.gitignore`, workflows, `nx.json`, root `package.json` / `yarn.lock`, docs outside `packages/`) don't need one: `nx release plan:check` only requires plans for release projects the changed files belong to. The release workflow fails a `release-pr/*` branch holding more than one version plan (plans merged to `main` from several PRs must be combined there first), so keep at most one per branch; for work split across several tickets or commits, create the plan in the final one, not per ticket.
 - **A version plan's bump is applied literally, even on `0.x` packages.** `nx.json` turns off Nx's `adjustSemverBumpsForZeroMajorVersion`, so `minor` on `0.5.11` gives `0.6.0` (not `0.5.12`) and `major` gives `1.0.0`. Pick the keyword for the version you want to publish; never write `major` on a `0.x` package unless the release should be `1.0.0`.
 - Always create Pull Request using provided `pull_request_template.md`.
