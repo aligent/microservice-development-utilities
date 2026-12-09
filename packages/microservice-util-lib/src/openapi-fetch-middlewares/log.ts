@@ -52,8 +52,8 @@ interface LogMiddlewareOptions extends RedactionOptions {
     maxBodyLength?: number;
     /**
      * Skip all work, bodies included, when the logger's current level (checked
-     * per request) would drop the line. Defaults to `true`; set `false` with
-     * Powertools log buffering, which keeps those lines.
+     * per request) would drop the line. Defaults to `false`. Don't enable it
+     * with Powertools log buffering, which keeps those lines.
      */
     skipWhenDisabled?: boolean;
 }
@@ -77,8 +77,8 @@ interface LogMiddlewareOptions extends RedactionOptions {
  * header allowlist are redacted too. Add names with `redactKeys`, or allow
  * more header params with `allowHeaders`.
  *
- * Lines the logger's level would drop (e.g. `'DEBUG'` on an `INFO` logger)
- * cost nothing: see `skipWhenDisabled`.
+ * Set `skipWhenDisabled` to make lines the logger's level would drop (e.g.
+ * `'DEBUG'` on an `INFO` logger) cost nothing.
  *
  * @param clientName - A descriptive name for the API client (used in log messages)
  * @param logger - Logger instance implementing Powertools LoggerInterface
@@ -121,7 +121,7 @@ function logMiddleware(
 ): Middleware {
     const options: LogMiddlewareOptions =
         typeof logLevelOrOptions === 'string' ? { logLevel: logLevelOrOptions } : logLevelOrOptions;
-    const { logLevel = 'INFO', logBody = true, skipWhenDisabled = true } = options;
+    const { logLevel = 'INFO', logBody = true, skipWhenDisabled = false } = options;
     const maxBodyLength =
         options.maxBodyLength === undefined ? undefined : Math.max(0, options.maxBodyLength);
 

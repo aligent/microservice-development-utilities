@@ -1,7 +1,7 @@
 import { Logger, LogLevelThreshold } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
 import createClient, { type Middleware } from 'openapi-fetch';
-import { logMiddleware } from './log';
+import { type LogMethod, logMiddleware } from './log';
 import { parseBody } from './utils/body-parser';
 import { REDACTED } from './utils/redact';
 
@@ -183,7 +183,10 @@ describe('logMiddleware', () => {
         expect(JSON.stringify(logger.info.mock.calls)).not.toContain('secret-token');
     });
 
-    describe('when the logger level would drop the line', () => {
+    describe('with skipWhenDisabled', () => {
+        const skipping = (level: LogMethod) =>
+            ({ logLevel: level, skipWhenDisabled: true }) as const;
+
         const leveledLogger = (level: string) =>
             Object.assign(createLogger(), { getLevelName: () => level });
 
@@ -194,7 +197,9 @@ describe('logMiddleware', () => {
         it('should not read or parse bodies, nor call the logger', async () => {
             const logger = leveledLogger('INFO');
 
-            await post(clientWith(logMiddleware('TestApi', logger, 'DEBUG')), { name: 'n' });
+            await post(clientWith(logMiddleware('TestApi', logger, skipping('DEBUG'))), {
+                name: 'n',
+            });
 
             expect(parseBody).not.toHaveBeenCalled();
             expect(logger.debug).not.toHaveBeenCalled();
@@ -203,7 +208,7 @@ describe('logMiddleware', () => {
         it('should log the redacted body when the level is enabled', async () => {
             const logger = leveledLogger('DEBUG');
 
-            await post(clientWith(logMiddleware('TestApi', logger, 'DEBUG')), {
+            await post(clientWith(logMiddleware('TestApi', logger, skipping('DEBUG'))), {
                 client_secret: 'abc',
             });
 
@@ -214,7 +219,7 @@ describe('logMiddleware', () => {
         it('should follow level changes between requests', async () => {
             let level = 'INFO';
             const logger = Object.assign(createLogger(), { getLevelName: () => level });
-            const middleware = logMiddleware('TestApi', logger, 'DEBUG');
+            const middleware = logMiddleware('TestApi', logger, skipping('DEBUG'));
 
             await post(clientWith(middleware));
             level = 'DEBUG';
@@ -223,14 +228,10 @@ describe('logMiddleware', () => {
             expect(logger.debug).toHaveBeenCalledTimes(2);
         });
 
-        it('should still log when skipWhenDisabled is false (log buffering)', async () => {
+        it('should not skip by default, so Powertools log buffering still gets the lines', async () => {
             const logger = leveledLogger('INFO');
 
-            await post(
-                clientWith(
-                    logMiddleware('TestApi', logger, { logLevel: 'DEBUG', skipWhenDisabled: false })
-                )
-            );
+            await post(clientWith(logMiddleware('TestApi', logger, 'DEBUG')));
 
             expect(parseBody).toHaveBeenCalled();
             expect(logger.debug).toHaveBeenCalledTimes(2);
@@ -239,7 +240,7 @@ describe('logMiddleware', () => {
         it('should log as before for a logger without getLevelName', async () => {
             const logger = createLogger();
 
-            await post(clientWith(logMiddleware('TestApi', logger, 'DEBUG')));
+            await post(clientWith(logMiddleware('TestApi', logger, skipping('DEBUG'))));
 
             expect(logger.debug).toHaveBeenCalledTimes(2);
         });
@@ -263,7 +264,14 @@ describe('logMiddleware', () => {
             // Before the middleware is created, as it binds the logger's method then.
             const spy = vi.spyOn(logger, method).mockImplementation(() => undefined);
 
-            await post(clientWith(logMiddleware('TestApi', logger, lineLevel)));
+            await post(
+                clientWith(
+                    logMiddleware('TestApi', logger, {
+                        logLevel: lineLevel,
+                        skipWhenDisabled: true,
+                    })
+                )
+            );
 
             const enabled = LogLevelThreshold[loggerLevel] <= LogLevelThreshold[lineLevel];
             expect(spy).toHaveBeenCalledTimes(enabled ? 2 : 0);
