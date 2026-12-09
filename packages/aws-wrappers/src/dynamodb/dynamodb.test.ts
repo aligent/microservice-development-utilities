@@ -1,10 +1,9 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import type { BatchGetCommandOutput, BatchWriteCommandOutput } from '@aws-sdk/lib-dynamodb';
 import {
     BatchGetCommand,
-    BatchGetCommandOutput,
     BatchWriteCommand,
-    BatchWriteCommandOutput,
     DeleteCommand,
     DynamoDBDocumentClient,
     GetCommand,

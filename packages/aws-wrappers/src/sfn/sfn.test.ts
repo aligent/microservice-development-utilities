@@ -1,7 +1,7 @@
 import { Logger } from '@aws-lambda-powertools/logger';
+import type { ExecutionListItem } from '@aws-sdk/client-sfn';
 import {
     DescribeExecutionCommand,
-    ExecutionListItem,
     ListExecutionsCommand,
     SFNClient,
     StartExecutionCommand,

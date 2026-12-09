@@ -38,6 +38,13 @@ const eslintBaseConfig = [
         },
     },
     {
+        // Published entry points and ambient module declarations re-export by design.
+        // `aio-persistent-state/index.ts` backs the `PersistentState` namespace export.
+        // Globs start with `**/` because package configs extend this one from their own root.
+        files: ['**/src/index.ts', '**/*.d.ts', '**/src/aio-persistent-state/index.ts'],
+        rules: { 'no-barrel-files/no-barrel-files': 'off' },
+    },
+    {
         files: ['**/*.json'],
         languageOptions: { parser: { parseForESLint } },
     },

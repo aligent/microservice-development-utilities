@@ -1,4 +1,5 @@
-import { formatFiles, generateFiles, Tree, updateNxJson, writeJson } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { formatFiles, generateFiles, updateNxJson, writeJson } from '@nx/devkit';
 import { join } from 'path';
 import { MAIN_APPLICATION_FOLDER, MAIN_APPLICATION_NAME } from '../constants';
 import { NX_JSON } from '../helpers/configs/nxJson';
@@ -8,7 +9,7 @@ import {
     getGeneratorVersion,
     splitInputName,
 } from '../helpers/utilities';
-import { PresetGeneratorSchema } from './schema';
+import type { PresetGeneratorSchema } from './schema';
 
 export async function presetGenerator(tree: Tree, options: PresetGeneratorSchema) {
     const { name, destination, nodeVersion } = options;

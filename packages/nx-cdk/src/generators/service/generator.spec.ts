@@ -1,7 +1,8 @@
-import { logger, readJson, readNxJson, Tree, updateNxJson } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { logger, readJson, readNxJson, updateNxJson } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { serviceGenerator } from './generator';
-import { ServiceGeneratorSchema } from './schema';
+import type { ServiceGeneratorSchema } from './schema';
 
 const application = {
     name: 'application',

@@ -46,6 +46,8 @@ yarn nx g @tools/generators:package
 
 - **Match the surrounding style for literals.** Don't pull one value out into a named constant when its siblings are written inline (e.g. one entry in the `plugins` array of an `nx.json` config). Add one entry the same way the others are written.
 
+- **Only package entry points re-export.** `@aligent/ts-code-standards` enables `no-barrel-files`; the root `eslint.config.mjs` exempts `**/src/index.ts`, `**/*.d.ts` and appbuilder-util-lib's `aio-persistent-state/index.ts` (it backs the `PersistentState` namespace export). Elsewhere, import a symbol from the module that defines it rather than re-exporting it. File globs in the root config must start with `**/`, because each package's `eslint.config.mjs` extends it and ESLint resolves them from the package directory.
+
 - **Never use the non-null assertion operator (`!`)**. Use explicit runtime checks instead so errors surface with a clear message rather than a runtime crash.
 
   ```ts

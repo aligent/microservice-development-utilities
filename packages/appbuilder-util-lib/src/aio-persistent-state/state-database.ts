@@ -25,7 +25,7 @@
  * @see https://developer.adobe.com/app-builder/docs/guides/app_builder_guides/storage/database
  */
 
-import AioLogger from '@adobe/aio-lib-core-logging';
+import type AioLogger from '@adobe/aio-lib-core-logging';
 import {
     type DbClient,
     type Document,

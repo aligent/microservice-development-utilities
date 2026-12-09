@@ -1,16 +1,18 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
+import type {
     Api,
-    ApiGatewayV2Client,
-    GetApisCommand,
     GetApisCommandInput,
-    GetRouteCommand,
     GetRouteCommandInput,
     GetRouteCommandOutput,
-    GetRoutesCommand,
     GetRoutesCommandInput,
     Route,
+} from '@aws-sdk/client-apigatewayv2';
+import {
+    ApiGatewayV2Client,
+    GetApisCommand,
+    GetRouteCommand,
+    GetRoutesCommand,
 } from '@aws-sdk/client-apigatewayv2';
 import xray from 'aws-xray-sdk-core';
 import { collectPages } from '../util/pagination.js';

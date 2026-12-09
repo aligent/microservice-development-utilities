@@ -1,4 +1,5 @@
-import { Tree, formatFiles, generateFiles, joinPathFragments, logger } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { formatFiles, generateFiles, joinPathFragments, logger } from '@nx/devkit';
 import { prompt } from 'enquirer';
 import {
     copySchema,
@@ -16,7 +17,7 @@ import {
     toClassName,
 } from '../../helpers/utilities';
 import { applyAuthMethodConfiguration } from './helpers/auth-configurations';
-import { ClientGeneratorSchema } from './schema';
+import type { ClientGeneratorSchema } from './schema';
 
 const VALID_EXTENSIONS = ['yaml', 'yml', 'json'];
 

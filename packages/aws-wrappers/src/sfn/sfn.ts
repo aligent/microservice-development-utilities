@@ -1,20 +1,22 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    DescribeExecutionCommand,
+import type {
     DescribeExecutionCommandInput,
     DescribeExecutionCommandOutput,
     ExecutionListItem,
-    ListExecutionsCommand,
     ListExecutionsCommandInput,
+    StartExecutionCommandInput,
+    StartExecutionCommandOutput,
+    StopExecutionCommandInput,
+    StopExecutionCommandOutput,
+} from '@aws-sdk/client-sfn';
+import {
+    DescribeExecutionCommand,
+    ListExecutionsCommand,
     paginateListExecutions,
     SFNClient,
     StartExecutionCommand,
-    StartExecutionCommandInput,
-    StartExecutionCommandOutput,
     StopExecutionCommand,
-    StopExecutionCommandInput,
-    StopExecutionCommandOutput,
 } from '@aws-sdk/client-sfn';
 import xray from 'aws-xray-sdk-core';
 import { collectItems } from '../util/pagination.js';

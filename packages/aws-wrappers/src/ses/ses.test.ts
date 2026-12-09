@@ -1,10 +1,6 @@
 import { Logger } from '@aws-lambda-powertools/logger';
-import {
-    SendBulkEmailCommand,
-    SendBulkEmailCommandInput,
-    SendEmailCommand,
-    SESv2Client,
-} from '@aws-sdk/client-sesv2';
+import type { SendBulkEmailCommandInput } from '@aws-sdk/client-sesv2';
+import { SendBulkEmailCommand, SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { batchFailure } from '../util/batch-operation-error.test-helpers.js';

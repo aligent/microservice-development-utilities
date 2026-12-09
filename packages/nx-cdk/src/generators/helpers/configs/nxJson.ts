@@ -1,4 +1,4 @@
-import { NxJsonConfiguration } from '@nx/devkit';
+import type { NxJsonConfiguration } from '@nx/devkit';
 import { SERVICES_SCOPE } from '../../constants';
 
 export const NX_JSON: NxJsonConfiguration = {

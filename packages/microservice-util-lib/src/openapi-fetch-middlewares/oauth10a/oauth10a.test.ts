@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { MiddlewareCallbackParams } from 'openapi-fetch';
+import type { MiddlewareCallbackParams } from 'openapi-fetch';
 import { vi } from 'vitest';
-import { OAuth10a } from '../authentications';
+import type { OAuth10a } from '../types/authentications';
 import { generateOauthParams, resignOauth10aRequest } from './oauth10a';
 
 describe('generateOauthParams', () => {

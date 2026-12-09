@@ -1,17 +1,16 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
+import type {
     BulkEmailEntry,
-    SendBulkEmailCommand,
     SendBulkEmailCommandInput,
     SendBulkEmailCommandOutput,
-    SendEmailCommand,
     SendEmailCommandInput,
     SendEmailCommandOutput,
-    SESv2Client,
 } from '@aws-sdk/client-sesv2';
+import { SendBulkEmailCommand, SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import xray from 'aws-xray-sdk-core';
-import { BatchFailedEntry, throwIfAny } from '../util/batch-operation-error.js';
+import type { BatchFailedEntry } from '../util/batch-operation-error.js';
+import { throwIfAny } from '../util/batch-operation-error.js';
 import { chunk, originalIndex } from '../util/chunk.js';
 import { redactInput } from '../util/redact.js';
 
