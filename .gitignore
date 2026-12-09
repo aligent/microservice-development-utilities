@@ -47,7 +47,7 @@ Thumbs.db
 
 # Agents
 .claude/worktrees
-/.scratch/
+.scratch/
 
 # Nx cache
 .nx/cache
