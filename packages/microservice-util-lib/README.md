@@ -206,9 +206,12 @@ client.use(
     redactKeys: ['pin'],        // also redact these query and body keys
     logBody: true,              // set false to leave bodies out of the logs
     maxBodyLength: 2_000,       // truncate longer bodies (unlimited by default)
+    skipWhenDisabled: true,     // skip all work when the logger's level drops the line (default)
   }),
 );
 ```
+
+On every request the middleware checks the logger's level (`getLevelName()`), so runtime changes apply. A line it would drop, such as `'DEBUG'` on an `INFO` logger, costs nothing: bodies aren't read, parsed or redacted. With Powertools [log buffering](https://docs.powertools.aws.dev/lambda/typescript/latest/core/logger/#buffering-logs), which keeps those lines, set `skipWhenDisabled: false`.
 
 ## Credential Redaction
 
