@@ -211,7 +211,9 @@ client.use(
 );
 ```
 
-With `skipWhenDisabled: true`, the middleware checks the logger's level (`getLevelName()`) on every request, so runtime changes apply. A line it would drop, such as `'DEBUG'` on an `INFO` logger, then costs nothing: bodies aren't read, parsed or redacted. It's off by default because Powertools [log buffering](https://docs.powertools.aws.dev/lambda/typescript/latest/core/logger/#buffering-logs) keeps those lines and flushes them on error, so don't turn it on for a logger that buffers.
+By default the middleware reads, parses and redacts every body even when the logger then drops the line, e.g. a `'DEBUG'` middleware on an `INFO` logger. For large responses, set `skipWhenDisabled: true`. The middleware then checks the logger's level (`getLevelName()`) on every request, so runtime changes apply, and does no work for lines that would be dropped.
+
+It's off by default because of Powertools [log buffering](https://docs.powertools.aws.dev/lambda/typescript/latest/core/logger/#buffering-logs). Buffering keeps lines below the logger's level and writes them out on error, so don't enable `skipWhenDisabled` for a logger that buffers.
 
 ## Credential Redaction
 
