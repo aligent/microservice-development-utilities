@@ -6,6 +6,37 @@ import { redactBody, redactParams, redactUrl, type RedactionOptions } from './ut
 type LogMethod = Exclude<LogLevel, 'SILENT' | 'silent'>;
 
 /**
+ * A copy of Powertools' `LogLevelThreshold`, so this module imports only types
+ * from its peer dependency: `index.ts` re-exports it, and a value import would
+ * make every consumer of the lib load Powertools, failing at import for one
+ * without it. `log.test.ts` pins the copy against Powertools' own.
+ */
+const LOG_LEVEL_THRESHOLDS: Record<string, number> = {
+    TRACE: 6,
+    DEBUG: 8,
+    INFO: 12,
+    WARN: 16,
+    ERROR: 20,
+    CRITICAL: 24,
+    SILENT: 28,
+};
+
+/**
+ * Whether `logger` would emit a line at `level`. Fails open (returns `true`)
+ * for loggers without `getLevelName` or with an unknown level, so they log
+ * as before.
+ */
+function isLevelEnabled(logger: LoggerInterface, level: LogMethod): boolean {
+    try {
+        const current = LOG_LEVEL_THRESHOLDS[logger.getLevelName()];
+        const wanted = LOG_LEVEL_THRESHOLDS[level.toUpperCase()];
+        return current === undefined || wanted === undefined || current <= wanted;
+    } catch {
+        return true;
+    }
+}
+
+/**
  * Options for {@link logMiddleware}. `allowHeaders` and `redactKeys` adjust
  * the built-in redaction (see {@link logMiddleware}); names are case-insensitive.
  */
@@ -19,6 +50,12 @@ interface LogMiddlewareOptions extends RedactionOptions {
      * Longer bodies are truncated. Unlimited by default.
      */
     maxBodyLength?: number;
+    /**
+     * Skip all work, bodies included, when the logger's current level (checked
+     * per request) would drop the line. Defaults to `false`. Don't enable it
+     * with Powertools log buffering, which keeps those lines.
+     */
+    skipWhenDisabled?: boolean;
 }
 
 /**
@@ -39,6 +76,9 @@ interface LogMiddlewareOptions extends RedactionOptions {
  * openapi-fetch `params`, cookie values and header values outside the request
  * header allowlist are redacted too. Add names with `redactKeys`, or allow
  * more header params with `allowHeaders`.
+ *
+ * Set `skipWhenDisabled` to make lines the logger's level would drop (e.g.
+ * `'DEBUG'` on an `INFO` logger) cost nothing.
  *
  * @param clientName - A descriptive name for the API client (used in log messages)
  * @param logger - Logger instance implementing Powertools LoggerInterface
@@ -81,12 +121,13 @@ function logMiddleware(
 ): Middleware {
     const options: LogMiddlewareOptions =
         typeof logLevelOrOptions === 'string' ? { logLevel: logLevelOrOptions } : logLevelOrOptions;
-    const { logLevel = 'INFO', logBody = true } = options;
+    const { logLevel = 'INFO', logBody = true, skipWhenDisabled = false } = options;
     const maxBodyLength =
         options.maxBodyLength === undefined ? undefined : Math.max(0, options.maxBodyLength);
 
     const method = logLevel.toLowerCase() as Lowercase<LogMethod>;
     const log = logger[method].bind(logger);
+    const shouldSkip = () => skipWhenDisabled && !isLevelEnabled(logger, logLevel);
 
     const readBody = async (source: Request | Response, contentType: string | null) => {
         if (!logBody) {
@@ -98,6 +139,9 @@ function logMiddleware(
 
     return {
         async onRequest({ options: clientOptions, params, request }) {
+            if (shouldSkip()) {
+                return;
+            }
             const contentType = request.headers.get('Content-Type');
             log(`${request.method} request to ${clientName}`, {
                 method: request.method,
@@ -109,6 +153,9 @@ function logMiddleware(
         },
 
         async onResponse({ response }) {
+            if (shouldSkip()) {
+                return;
+            }
             const contentType = response.headers.get('Content-Type');
             log(`Response from ${clientName}`, {
                 status: response.status,

@@ -25,6 +25,7 @@
   },
   "devDependencies": {
     "@aligent/ts-code-standards": "^5.0.1",
+    "@aws-lambda-powertools/logger": "^2.36.0",
     "@nx/devkit": "24.1.0",
     "@nx/eslint": "24.1.0",
     "@nx/eslint-plugin": "24.1.0",
