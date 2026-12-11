@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { MiddlewareCallbackParams } from 'openapi-fetch';
+import type { MiddlewareCallbackParams } from 'openapi-fetch';
 import type { OAuth10a } from '../types/authentications.js';
 import { resolveCredential } from '../utils/resolve-credential.js';
 

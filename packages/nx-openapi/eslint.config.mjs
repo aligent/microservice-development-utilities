@@ -5,6 +5,11 @@ import baseConfig from '../../eslint.config.mjs';
 export default [
     ...baseConfig,
     {
+        // Declares `openapi-typescript`'s own `astToString` export, not a re-export.
+        files: ['src/types/openapi-typescript.d.ts'],
+        rules: { 'no-barrel-files/no-barrel-files': 'off' },
+    },
+    {
         files: ['./package.json'],
         plugins: { '@nx': nxEslintPlugin },
         rules: {

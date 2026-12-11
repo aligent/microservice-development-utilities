@@ -1,30 +1,32 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    CopyObjectCommand,
+import type {
     CopyObjectCommandInput,
     CopyObjectCommandOutput,
-    DeleteObjectCommand,
     DeleteObjectCommandInput,
     DeleteObjectCommandOutput,
-    DeleteObjectsCommand,
     DeleteObjectsCommandOutput,
-    GetObjectCommand,
     GetObjectCommandInput,
     GetObjectCommandOutput,
-    HeadObjectCommand,
     HeadObjectCommandInput,
     HeadObjectCommandOutput,
-    paginateListObjectsV2,
-    PutObjectCommand,
     PutObjectCommandInput,
     PutObjectCommandOutput,
+} from '@aws-sdk/client-s3';
+import {
+    CopyObjectCommand,
+    DeleteObjectCommand,
+    DeleteObjectsCommand,
+    GetObjectCommand,
+    HeadObjectCommand,
+    paginateListObjectsV2,
+    PutObjectCommand,
     S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import xray from 'aws-xray-sdk-core';
+import type { BatchFailedEntry } from '../util/batch-operation-error.js';
 import {
-    BatchFailedEntry,
     BatchOperationError,
     throwIfAny,
     throwIfAnyDeleteErrors,

@@ -10,7 +10,8 @@ import {
 import { logMiddleware } from './log';
 import { requestTimeout } from './request-timeout';
 import { throwOnNotOk } from './throw-on-not-ok';
-import { HttpResponseError, isHttpResponseError } from './utils/http-response-error';
+import type { HttpResponseError } from './utils/http-response-error';
+import { isHttpResponseError } from './utils/http-response-error';
 import { REDACTED } from './utils/redact';
 
 interface paths {

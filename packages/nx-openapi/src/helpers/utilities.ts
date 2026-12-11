@@ -1,9 +1,9 @@
+import type { Tree } from '@nx/devkit';
 import {
     getProjects,
     joinPathFragments,
     logger,
     readProjectConfiguration,
-    Tree,
     updateJson,
 } from '@nx/devkit';
 

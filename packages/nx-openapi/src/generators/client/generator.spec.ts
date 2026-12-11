@@ -1,7 +1,8 @@
-import { Tree, addProjectConfiguration, readJson, readProjectConfiguration } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { addProjectConfiguration, readJson, readProjectConfiguration } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { clientGenerator } from './generator';
-import { ClientGeneratorSchema } from './schema';
+import type { ClientGeneratorSchema } from './schema';
 
 describe('client generator', () => {
     let tree: Tree;

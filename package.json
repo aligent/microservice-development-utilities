@@ -24,7 +24,7 @@
     "ts-morph": "^28.0.0"
   },
   "devDependencies": {
-    "@aligent/ts-code-standards": "^4.2.0",
+    "@aligent/ts-code-standards": "^5.0.1",
     "@aws-lambda-powertools/logger": "^2.36.0",
     "@nx/devkit": "24.1.0",
     "@nx/eslint": "24.1.0",

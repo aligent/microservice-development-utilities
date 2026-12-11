@@ -1,12 +1,11 @@
+import type { GeneratorCallback, Tree } from '@nx/devkit';
 import {
     addDependenciesToPackageJson,
     formatFiles,
     generateFiles,
-    GeneratorCallback,
     logger,
     readJson,
     readNxJson,
-    Tree,
     updateJson,
     updateNxJson,
     writeJson,
@@ -20,7 +19,7 @@ import {
     constructProjectTsConfigFiles,
     splitInputName,
 } from '../helpers/utilities';
-import { ServiceGeneratorSchema } from './schema';
+import type { ServiceGeneratorSchema } from './schema';
 
 function addTsConfigReference(tree: Tree, referencePath: string) {
     updateJson(tree, 'tsconfig.json', json => {

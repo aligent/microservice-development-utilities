@@ -1,23 +1,25 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    DeleteMessageBatchCommand,
+import type {
     DeleteMessageBatchCommandInput,
     DeleteMessageBatchCommandOutput,
     DeleteMessageBatchRequestEntry,
-    DeleteMessageCommand,
     DeleteMessageCommandInput,
     DeleteMessageCommandOutput,
     Message,
-    ReceiveMessageCommand,
     ReceiveMessageCommandInput,
-    SendMessageBatchCommand,
     SendMessageBatchCommandInput,
     SendMessageBatchCommandOutput,
     SendMessageBatchRequestEntry,
-    SendMessageCommand,
     SendMessageCommandInput,
     SendMessageCommandOutput,
+} from '@aws-sdk/client-sqs';
+import {
+    DeleteMessageBatchCommand,
+    DeleteMessageCommand,
+    ReceiveMessageCommand,
+    SendMessageBatchCommand,
+    SendMessageCommand,
     SQSClient,
 } from '@aws-sdk/client-sqs';
 import xray from 'aws-xray-sdk-core';

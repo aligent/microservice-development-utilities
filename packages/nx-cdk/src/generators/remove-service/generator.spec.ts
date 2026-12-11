@@ -1,5 +1,5 @@
+import type { Tree } from '@nx/devkit';
 import * as devkit from '@nx/devkit';
-import { Tree } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { serviceGenerator } from '../service/generator';
 import { removeGenerator } from './generator';

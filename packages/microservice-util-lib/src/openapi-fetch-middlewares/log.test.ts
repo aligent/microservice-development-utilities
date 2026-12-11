@@ -2,6 +2,7 @@ import { Logger, LogLevelThreshold } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
 import createClient, { type Middleware } from 'openapi-fetch';
 import { type LogMethod, logMiddleware } from './log';
+import type * as BodyParser from './utils/body-parser';
 import { parseBody } from './utils/body-parser';
 import { REDACTED } from './utils/redact';
 
@@ -20,7 +21,7 @@ interface paths {
 }
 
 vi.mock('./utils/body-parser', async importOriginal => {
-    const actual = await importOriginal<typeof import('./utils/body-parser')>();
+    const actual = await importOriginal<typeof BodyParser>();
     return { ...actual, parseBody: vi.fn(actual.parseBody) };
 });
 

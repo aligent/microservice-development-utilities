@@ -1,35 +1,37 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    CreateScheduleCommand,
+import type {
     CreateScheduleCommandInput,
     CreateScheduleCommandOutput,
-    CreateScheduleGroupCommand,
     CreateScheduleGroupCommandInput,
     CreateScheduleGroupCommandOutput,
-    DeleteScheduleCommand,
     DeleteScheduleCommandInput,
     DeleteScheduleCommandOutput,
-    DeleteScheduleGroupCommand,
     DeleteScheduleGroupCommandInput,
     DeleteScheduleGroupCommandOutput,
-    GetScheduleCommand,
     GetScheduleCommandInput,
     GetScheduleCommandOutput,
-    GetScheduleGroupCommand,
     GetScheduleGroupCommandInput,
     GetScheduleGroupCommandOutput,
     ListScheduleGroupsCommandInput,
     ListSchedulesCommandInput,
-    paginateListScheduleGroups,
-    paginateListSchedules,
     ScheduleGroupSummary,
-    SchedulerClient,
     ScheduleSummary,
     Target,
-    UpdateScheduleCommand,
     UpdateScheduleCommandInput,
     UpdateScheduleCommandOutput,
+} from '@aws-sdk/client-scheduler';
+import {
+    CreateScheduleCommand,
+    CreateScheduleGroupCommand,
+    DeleteScheduleCommand,
+    DeleteScheduleGroupCommand,
+    GetScheduleCommand,
+    GetScheduleGroupCommand,
+    paginateListScheduleGroups,
+    paginateListSchedules,
+    SchedulerClient,
+    UpdateScheduleCommand,
 } from '@aws-sdk/client-scheduler';
 import xray from 'aws-xray-sdk-core';
 import { collectItems } from '../util/pagination.js';

@@ -1,15 +1,16 @@
 /* v8 ignore start */
+import type { Tree } from '@nx/devkit';
 import {
     joinPathFragments,
     logger,
     readJsonFile,
     readProjectConfiguration,
-    Tree,
     updateJson,
 } from '@nx/devkit';
 import { join } from 'path';
 import { InMemoryFileSystemHost, Project, type SourceFile } from 'ts-morph';
-import { ProjectType, SERVICES_SCOPE } from '../constants';
+import type { ProjectType } from '../constants';
+import { SERVICES_SCOPE } from '../constants';
 import {
     BASE_COMPILER_OPTIONS,
     TS_CONFIG_JSON,

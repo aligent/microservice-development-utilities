@@ -38,6 +38,13 @@ const eslintBaseConfig = [
         },
     },
     {
+        // Published entry points re-export by design. Package-specific exemptions live in
+        // the package's own eslint config. `**/` because package configs extend this one
+        // and ESLint resolves the glob from the package directory.
+        files: ['**/src/index.ts'],
+        rules: { 'no-barrel-files/no-barrel-files': 'off' },
+    },
+    {
         files: ['**/*.json'],
         languageOptions: { parser: { parseForESLint } },
     },

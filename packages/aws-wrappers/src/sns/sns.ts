@@ -1,15 +1,13 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    PublishBatchCommand,
+import type {
     PublishBatchCommandInput,
     PublishBatchCommandOutput,
     PublishBatchRequestEntry,
-    PublishCommand,
     PublishCommandInput,
     PublishCommandOutput,
-    SNSClient,
 } from '@aws-sdk/client-sns';
+import { PublishBatchCommand, PublishCommand, SNSClient } from '@aws-sdk/client-sns';
 import xray from 'aws-xray-sdk-core';
 import { throwIfAnyFailed } from '../util/batch-operation-error.js';
 import { chunk } from '../util/chunk.js';

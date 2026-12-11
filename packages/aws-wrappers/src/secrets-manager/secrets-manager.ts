@@ -1,20 +1,22 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    CreateSecretCommand,
+import type {
     CreateSecretCommandInput,
     CreateSecretCommandOutput,
-    DeleteSecretCommand,
     DeleteSecretCommandInput,
     DeleteSecretCommandOutput,
-    GetSecretValueCommand,
-    PutSecretValueCommand,
     PutSecretValueCommandInput,
     PutSecretValueCommandOutput,
-    SecretsManagerClient,
-    UpdateSecretCommand,
     UpdateSecretCommandInput,
     UpdateSecretCommandOutput,
+} from '@aws-sdk/client-secrets-manager';
+import {
+    CreateSecretCommand,
+    DeleteSecretCommand,
+    GetSecretValueCommand,
+    PutSecretValueCommand,
+    SecretsManagerClient,
+    UpdateSecretCommand,
 } from '@aws-sdk/client-secrets-manager';
 import xray from 'aws-xray-sdk-core';
 import { parseJson } from '../util/json.js';
