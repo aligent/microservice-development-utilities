@@ -40,7 +40,7 @@
     "@types/aws-lambda": "^8.10.161",
     "@typescript-eslint/eslint-plugin": "8.74.0",
     "@typescript-eslint/parser": "8.74.0",
-    "@vitest/coverage-v8": "^4.1.8",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vitest/ui": "^4.1.8",
     "aws-cdk": "^2.1120.0",
     "aws-cdk-lib": "^2.251.0",
