@@ -8,6 +8,14 @@ Opinionated AWS SDK wrappers with Powertools logging and X-Ray tracing baked in.
 npm install @aligent/aws-wrappers
 ```
 
+The AWS SDK v3 clients and the Powertools logger are peer dependencies. The wrappers use your project's own copies, so a bundle carries one SDK, and a client or logger you pass to a constructor is the same type the wrapper expects. npm (7+) and pnpm install peers automatically; Yarn doesn't, so add them yourself:
+
+```sh
+yarn add @aligent/aws-wrappers @aws-lambda-powertools/logger @aws-sdk/client-api-gateway @aws-sdk/client-apigatewayv2 @aws-sdk/client-dynamodb @aws-sdk/client-eventbridge @aws-sdk/client-lambda @aws-sdk/client-s3 @aws-sdk/client-scheduler @aws-sdk/client-secrets-manager @aws-sdk/client-sesv2 @aws-sdk/client-sfn @aws-sdk/client-sns @aws-sdk/client-sqs @aws-sdk/client-ssm @aws-sdk/lib-dynamodb @aws-sdk/s3-request-presigner
+```
+
+Install every peer, including clients for services you don't use. The main entry imports all of them, so an unbundled import (a Vitest run, or `require` under CommonJS) fails to load if one is missing. A bundled Lambda still includes only the clients of the services it imports. See `peerDependencies` in `package.json` for the supported version ranges.
+
 Requires **Node 20 or later**, the minimum the underlying `@aws-sdk/*` v3 clients support. The package is compiled to ES2022 and ships native `class` declarations, so older runtimes fail at import time with a syntax error rather than degrading gracefully.
 
 Import services from the main entry (`@aligent/aws-wrappers`). Each service is published as its own side-effect-free module, so a bundled Lambda includes only the services it imports and their SDK clients.
