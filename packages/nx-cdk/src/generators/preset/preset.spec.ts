@@ -1,9 +1,10 @@
-import { Tree, readNxJson, visitNotIgnoredFiles } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { readNxJson, visitNotIgnoredFiles } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { execFileSync } from 'node:child_process';
 
 import { presetGenerator } from './preset';
-import { PresetGeneratorSchema } from './schema';
+import type { PresetGeneratorSchema } from './schema';
 
 describe('preset generator', () => {
     let tree: Tree;

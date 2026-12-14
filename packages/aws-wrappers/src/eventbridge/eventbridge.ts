@@ -1,14 +1,14 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    EventBridgeClient,
-    PutEventsCommand,
+import type {
     PutEventsCommandInput,
     PutEventsCommandOutput,
     PutEventsRequestEntry,
 } from '@aws-sdk/client-eventbridge';
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import xray from 'aws-xray-sdk-core';
-import { BatchFailedEntry, throwIfAny } from '../util/batch-operation-error.js';
+import type { BatchFailedEntry } from '../util/batch-operation-error.js';
+import { throwIfAny } from '../util/batch-operation-error.js';
 import { chunk, originalIndex } from '../util/chunk.js';
 import { redactInput } from '../util/redact.js';
 

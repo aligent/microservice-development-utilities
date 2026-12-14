@@ -1,10 +1,6 @@
 import { Logger } from '@aws-lambda-powertools/logger';
-import {
-    EventBridgeClient,
-    PutEventsCommand,
-    PutEventsCommandOutput,
-    PutEventsRequestEntry,
-} from '@aws-sdk/client-eventbridge';
+import type { PutEventsCommandOutput, PutEventsRequestEntry } from '@aws-sdk/client-eventbridge';
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { mockClient } from 'aws-sdk-client-mock';
 import xray from 'aws-xray-sdk-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';

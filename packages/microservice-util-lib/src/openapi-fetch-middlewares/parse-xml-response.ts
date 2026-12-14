@@ -1,5 +1,5 @@
 import { XMLParser } from 'fast-xml-parser';
-import { Middleware } from 'openapi-fetch';
+import type { Middleware } from 'openapi-fetch';
 import type { ExpressionSet, MatcherView } from 'path-expression-matcher';
 
 const XML_CONTENT_TYPE_RE = /^(?:application\/xml|text\/xml)\b|[/+]xml\b/i;

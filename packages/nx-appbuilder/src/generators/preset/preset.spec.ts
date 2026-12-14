@@ -1,4 +1,5 @@
-import { Tree, readJson, readNxJson } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { readJson, readNxJson } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NX_JSON } from './nx-json';

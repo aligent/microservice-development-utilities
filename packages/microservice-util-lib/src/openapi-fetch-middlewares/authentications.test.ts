@@ -1,15 +1,12 @@
 import createClient from 'openapi-fetch';
 import {
-    ApiKey,
     apiKeyAuthMiddleware,
-    Basic,
     basicAuthMiddleware,
-    OAuth10a,
     oAuth10aAuthMiddleware,
-    OAuth20,
     oAuth20AuthMiddleware,
 } from './authentications';
 import * as oauth10aAuth from './oauth10a/oauth10a';
+import type { ApiKey, Basic, OAuth10a, OAuth20 } from './types/authentications';
 
 interface paths {
     '/path': { get: object };

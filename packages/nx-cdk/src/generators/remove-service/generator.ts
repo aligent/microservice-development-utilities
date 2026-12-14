@@ -1,4 +1,5 @@
-import { createProjectGraphAsync, formatFiles, ProjectGraph, Tree } from '@nx/devkit';
+import type { ProjectGraph, Tree } from '@nx/devkit';
+import { createProjectGraphAsync, formatFiles } from '@nx/devkit';
 import { MAIN_APPLICATION_NAME, SERVICES_FOLDER, SERVICES_SCOPE } from '../constants';
 import {
     assertSafeServicePath,
@@ -6,7 +7,7 @@ import {
     removeServiceFromMainApplication,
     removeTsConfigReference,
 } from '../helpers/utilities';
-import { RemoveGeneratorSchema } from './schema';
+import type { RemoveGeneratorSchema } from './schema';
 
 /**
  * The main application always depends on a service the service generator

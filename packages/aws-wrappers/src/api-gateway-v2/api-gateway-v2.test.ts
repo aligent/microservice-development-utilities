@@ -1,6 +1,6 @@
 import { Logger } from '@aws-lambda-powertools/logger';
+import type { Api } from '@aws-sdk/client-apigatewayv2';
 import {
-    Api,
     ApiGatewayV2Client,
     GetApisCommand,
     GetRouteCommand,

@@ -1,11 +1,6 @@
 import { Logger } from '@aws-lambda-powertools/logger';
-import {
-    PublishBatchCommand,
-    PublishBatchCommandInput,
-    PublishBatchRequestEntry,
-    PublishCommand,
-    SNSClient,
-} from '@aws-sdk/client-sns';
+import type { PublishBatchCommandInput, PublishBatchRequestEntry } from '@aws-sdk/client-sns';
+import { PublishBatchCommand, PublishCommand, SNSClient } from '@aws-sdk/client-sns';
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BatchOperationError } from '../util/batch-operation-error.js';

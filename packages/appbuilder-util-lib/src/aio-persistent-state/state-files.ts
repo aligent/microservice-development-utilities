@@ -18,7 +18,7 @@
  * cache entirely. On read, such values are served directly from Files
  * without being cached in State.
  */
-import AioLogger from '@adobe/aio-lib-core-logging';
+import type AioLogger from '@adobe/aio-lib-core-logging';
 import { type Files, init as initialiseFiles } from '@adobe/aio-lib-files';
 import { type AdobeState, init as initialiseState } from '@adobe/aio-lib-state';
 

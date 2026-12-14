@@ -1,7 +1,8 @@
 declare module 'openapi-typescript' {
     import type { Readable } from 'node:stream';
-    import { astToString, OpenAPI3, OpenAPITSOptions } from 'openapi-typescript/dist/index.js';
-    import ts from 'typescript';
+    import type { OpenAPI3, OpenAPITSOptions } from 'openapi-typescript/dist/index.js';
+    import { astToString } from 'openapi-typescript/dist/index.js';
+    import type ts from 'typescript';
 
     export default function openapiTS(
         source: string | URL | OpenAPI3 | Buffer | Readable,

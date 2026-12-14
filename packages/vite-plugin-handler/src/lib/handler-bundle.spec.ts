@@ -1,4 +1,4 @@
-import type { Logger } from 'vite';
+import type * as Vite from 'vite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handlerBundle } from './handler-bundle.js';
 
@@ -25,7 +25,7 @@ const { baseLoggerMock, createLoggerMock } = vi.hoisted(() => {
 });
 
 vi.mock('vite', async importOriginal => {
-    const actual = await importOriginal<typeof import('vite')>();
+    const actual = await importOriginal<typeof Vite>();
     return { ...actual, createLogger: createLoggerMock };
 });
 
@@ -499,7 +499,7 @@ describe('handlerBundle', () => {
         function getCustomLogger(options?: Parameters<typeof handlerBundle>[1]) {
             const plugin = handlerBundle(HANDLERS_PATH, options);
             const result = callConfigHook(plugin) as Record<string, unknown>;
-            return result['customLogger'] as Logger | undefined;
+            return result['customLogger'] as Vite.Logger | undefined;
         }
 
         beforeEach(() => {

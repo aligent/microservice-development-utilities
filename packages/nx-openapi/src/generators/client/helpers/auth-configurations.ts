@@ -1,4 +1,4 @@
-import { Tree } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
 import { IndentationText, Project, QuoteKind, SyntaxKind } from 'ts-morph';
 
 interface AuthMethodConfig {

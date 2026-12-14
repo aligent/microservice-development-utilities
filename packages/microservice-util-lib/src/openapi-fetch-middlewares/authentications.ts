@@ -1,6 +1,6 @@
 import type { Middleware } from 'openapi-fetch';
-import { generateOauthParams, resignOauth10aRequest } from './oauth10a/oauth10a.js';
-import type { ApiKey, Basic, OAuth10a, OAuth20, Resolvable } from './types/authentications.js';
+import { generateOauthParams } from './oauth10a/oauth10a.js';
+import type { ApiKey, Basic, OAuth10a, OAuth20 } from './types/authentications.js';
 import { resolveCredential } from './utils/resolve-credential.js';
 
 /**
@@ -136,12 +136,4 @@ function oAuth20AuthMiddleware(options: OAuth20): Middleware {
     };
 }
 
-export type { ApiKey, Basic, OAuth10a, OAuth20, Resolvable };
-
-export {
-    apiKeyAuthMiddleware,
-    basicAuthMiddleware,
-    oAuth10aAuthMiddleware,
-    oAuth20AuthMiddleware,
-    resignOauth10aRequest,
-};
+export { apiKeyAuthMiddleware, basicAuthMiddleware, oAuth10aAuthMiddleware, oAuth20AuthMiddleware };

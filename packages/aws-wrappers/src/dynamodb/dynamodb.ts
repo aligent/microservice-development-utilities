@@ -1,37 +1,41 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import { DynamoDBClient, ItemCollectionMetrics } from '@aws-sdk/client-dynamodb';
-import {
-    BatchGetCommand,
+import type { ItemCollectionMetrics } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import type {
     BatchGetCommandInput,
     BatchGetCommandOutput,
-    BatchWriteCommand,
     BatchWriteCommandInput,
     BatchWriteCommandOutput,
-    DeleteCommand,
     DeleteCommandInput,
     DeleteCommandOutput,
-    DynamoDBDocumentClient,
-    GetCommand,
     GetCommandInput,
-    paginateQuery,
-    paginateScan,
-    PutCommand,
     PutCommandInput,
     PutCommandOutput,
-    QueryCommand,
     QueryCommandInput,
     QueryCommandOutput,
-    ScanCommand,
     ScanCommandInput,
     ScanCommandOutput,
-    UpdateCommand,
     UpdateCommandInput,
     UpdateCommandOutput,
 } from '@aws-sdk/lib-dynamodb';
+import {
+    BatchGetCommand,
+    BatchWriteCommand,
+    DeleteCommand,
+    DynamoDBDocumentClient,
+    GetCommand,
+    paginateQuery,
+    paginateScan,
+    PutCommand,
+    QueryCommand,
+    ScanCommand,
+    UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import xray from 'aws-xray-sdk-core';
 import { isDeepStrictEqual } from 'node:util';
-import { BatchFailedEntry, throwBatchFailure } from '../util/batch-operation-error.js';
+import type { BatchFailedEntry } from '../util/batch-operation-error.js';
+import { throwBatchFailure } from '../util/batch-operation-error.js';
 import { chunk } from '../util/chunk.js';
 import { redactInput } from '../util/redact.js';
 

@@ -1,6 +1,7 @@
-import { formatFiles, generateFiles, Tree, updateJson } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { formatFiles, generateFiles, updateJson } from '@nx/devkit';
 import { join } from 'path';
-import { PackageGeneratorSchema } from './schema';
+import type { PackageGeneratorSchema } from './schema';
 
 export async function packageGenerator(tree: Tree, options: PackageGeneratorSchema) {
     const { name, description } = options;

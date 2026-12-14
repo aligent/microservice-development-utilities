@@ -1,19 +1,21 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    APIGatewayClient,
+import type {
     ApiKey,
-    GetApiKeyCommand,
     GetApiKeyCommandInput,
     GetApiKeyCommandOutput,
     GetApiKeysCommandInput,
     GetResourcesCommandInput,
     GetRestApisCommandInput,
+    Resource,
+    RestApi,
+} from '@aws-sdk/client-api-gateway';
+import {
+    APIGatewayClient,
+    GetApiKeyCommand,
     paginateGetApiKeys,
     paginateGetResources,
     paginateGetRestApis,
-    Resource,
-    RestApi,
 } from '@aws-sdk/client-api-gateway';
 import xray from 'aws-xray-sdk-core';
 import { collectItems } from '../util/pagination.js';

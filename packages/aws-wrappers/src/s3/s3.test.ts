@@ -1,9 +1,9 @@
 import { Logger } from '@aws-lambda-powertools/logger';
+import type { DeleteObjectsCommandOutput } from '@aws-sdk/client-s3';
 import {
     CopyObjectCommand,
     DeleteObjectCommand,
     DeleteObjectsCommand,
-    DeleteObjectsCommandOutput,
     GetObjectCommand,
     HeadObjectCommand,
     ListObjectsV2Command,
@@ -16,7 +16,8 @@ import { mockClient } from 'aws-sdk-client-mock';
 import { Readable } from 'stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BatchOperationError } from '../util/batch-operation-error';
-import { EmptyBucketPageResult, S3Service } from './s3';
+import type { EmptyBucketPageResult } from './s3';
+import { S3Service } from './s3';
 
 vi.mock('@aws-sdk/s3-request-presigner', () => ({
     getSignedUrl: vi.fn(),

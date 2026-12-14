@@ -1,3 +1,8 @@
+# TypeScript majors are ignored in every directory below for now. TypeScript 7 ships no
+# compiler API (`require('typescript')` only exports the version), and the tooling here and in
+# the generated workspaces still needs it: Nx (project graph, `@nx/js:tsc`), typescript-eslint,
+# typedoc and `@rollup/plugin-typescript`. Installing TS 7 breaks the Nx project graph.
+# Remove the ignores once Nx and typescript-eslint support the TypeScript 7.1+ API.
 version: 2
 updates:
   - package-ecosystem: 'npm'
@@ -7,6 +12,12 @@ updates:
     open-pull-requests-limit: 10
     commit-message:
       prefix: 'TCS-3'
+    # See the TypeScript note at the top of this file. This also covers nx-openapi's runtime
+    # `typescript` dependency, which must stay within `openapi-typescript`'s peer range
+    # (it builds AST nodes with `ts.factory`) even after the TypeScript 7 ignores are lifted.
+    ignore:
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
     groups:
       minor-and-patch:
         applies-to: version-updates
@@ -22,6 +33,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'NX-CDK-TEMPLATE'
+    # See the TypeScript note at the top of this file.
+    ignore:
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
     groups:
       minor-and-patch:
         applies-to: version-updates
@@ -36,6 +51,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'NX-APPBUILDER-APP-TEMPLATE'
+    # See the TypeScript note at the top of this file.
+    ignore:
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
     groups:
       minor-and-patch:
         applies-to: version-updates
@@ -51,6 +70,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: 'NX-APPBUILDER-PRESET-TEMPLATE'
+    # See the TypeScript note at the top of this file.
+    ignore:
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
     groups:
       minor-and-patch:
         applies-to: version-updates

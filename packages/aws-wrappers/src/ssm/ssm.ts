@@ -1,14 +1,16 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
+import type {
+    Parameter,
+    PutParameterCommandInput,
+    PutParameterCommandOutput,
+} from '@aws-sdk/client-ssm';
 import {
     DeleteParameterCommand,
     GetParameterCommand,
     GetParametersCommand,
     paginateGetParametersByPath,
-    Parameter,
     PutParameterCommand,
-    PutParameterCommandInput,
-    PutParameterCommandOutput,
     SSMClient,
 } from '@aws-sdk/client-ssm';
 import xray from 'aws-xray-sdk-core';

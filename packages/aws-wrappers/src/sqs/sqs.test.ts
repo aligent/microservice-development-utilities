@@ -1,11 +1,13 @@
 import { Logger } from '@aws-lambda-powertools/logger';
+import type {
+    DeleteMessageBatchRequestEntry,
+    SendMessageBatchRequestEntry,
+} from '@aws-sdk/client-sqs';
 import {
     DeleteMessageBatchCommand,
-    DeleteMessageBatchRequestEntry,
     DeleteMessageCommand,
     ReceiveMessageCommand,
     SendMessageBatchCommand,
-    SendMessageBatchRequestEntry,
     SendMessageCommand,
     SQSClient,
 } from '@aws-sdk/client-sqs';

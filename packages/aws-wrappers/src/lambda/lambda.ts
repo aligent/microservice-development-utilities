@@ -1,11 +1,7 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { LoggerInterface } from '@aws-lambda-powertools/logger/types';
-import {
-    InvokeCommand,
-    InvokeCommandInput,
-    InvokeCommandOutput,
-    LambdaClient,
-} from '@aws-sdk/client-lambda';
+import type { InvokeCommandInput, InvokeCommandOutput } from '@aws-sdk/client-lambda';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import xray from 'aws-xray-sdk-core';
 import { LambdaFunctionError, parseFunctionErrorPayload } from '../util/lambda-function-error.js';
 import { redactInput } from '../util/redact.js';

@@ -1,4 +1,5 @@
-import { Tree, readJson } from '@nx/devkit';
+import type { Tree } from '@nx/devkit';
+import { readJson } from '@nx/devkit';
 import { createTreeWithEmptyWorkspace } from '@nx/devkit/testing';
 import { prompt } from 'enquirer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
