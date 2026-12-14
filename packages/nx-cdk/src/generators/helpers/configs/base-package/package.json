@@ -30,7 +30,7 @@
     "@aligent/vite-plugin-handler": "^0.6.0",
     "@nx/eslint": "24.1.0",
     "@nx/eslint-plugin": "24.1.0",
-    "@nx/js": "24.1.0",
+    "@nx/js": "24.1.1",
     "@nx/vite": "24.1.0",
     "@nx/vitest": "24.1.0",
     "@nx/workspace": "24.1.0",
