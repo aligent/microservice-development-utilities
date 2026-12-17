@@ -86,6 +86,16 @@ The `package-dist` target (see `project.json`) copies the source `package.json`,
 - **No `__dirname` / `require` / `module.exports`** in source — those don't survive the ESM build.
 - **`tsconfig.lib.json` overrides `target: ES2022` / `checkJs: false`** from the `@aligent/ts-code-standards` base. `module`/`moduleResolution` need no override — `tsconfigs-extend` already sets `ESNext`/`bundler`, which is exactly what `@rollup/plugin-typescript` needs since rollup *is* the bundler. `target` is pinned because `package.json` declares `engines.node: >=20` (the floor of the pinned `@aws-sdk/*` clients), and the inherited `target: "ESNext"` floats forward as TypeScript adds syntax — `ES2022` is the compatibility guarantee, and it keeps class emission as real `class` syntax rather than ES5 IIFEs a bundler can't tree-shake. `tsconfig.spec.json` mirrors the `target` override so the in-repo typecheck doesn't diverge on `useDefineForClassFields`.
 
+### Dependencies
+
+The `@aws-sdk/*` packages and `@aws-lambda-powertools/logger` are **required `peerDependencies`**, each also listed under `devDependencies` at the same range so this repo installs them. As peers they resolve to the consumer's own copies: a bundle carries one SDK, and the `client` / `logger` constructor options are typed against the same copy the consumer constructs. A consumer whose version falls outside the range gets a peer conflict from their package manager rather than a silent second copy.
+
+Peers are required, not optional, because the main entry imports every service: an unbundled consumer (a Vitest run, CommonJS `require`) needs every client present to load the entry at all. Making them optional would only be sound with per-service subpath exports.
+
+`aws-xray-sdk-core` stays a regular dependency. It is internal: no public type references it, so the consumer gains nothing from supplying it.
+
+`@nx/rollup` keeps peer dependencies external, as it does regular ones; the built modules import the SDK packages rather than inlining them.
+
 ### Prefer Rollup for new dual-published packages in this monorepo
 
 This setup is the recommended template for any new package in this monorepo that needs to be dual-published as CJS + ESM. Copy the pattern from `rollup.config.mjs`, `project.json` (`build` + `package-dist` targets), `tsconfig.lib.json`, and `tsconfig.spec.json`. The reasons it's preferred over a hand-rolled `tsc -p` `nx:run-commands` chain:
@@ -197,11 +207,12 @@ If you find yourself adding truncation to a third method, raise it with the user
 Walk through these in order. Each step is small; nothing is automatable enough to be worth a generator.
 
 1. **Confirm scope with the user.** Run the questions in the next section before writing code. Don't infer the answers from the SDK.
-2. **Install the SDK client** as a runtime dependency of the package:
+2. **Install the SDK client** as both a peer and a dev dependency of the package (see "Dependencies" above), with the same range as the other clients:
    ```sh
-   yarn workspace @aligent/aws-wrappers add @aws-sdk/client-<service>
+   yarn workspace @aligent/aws-wrappers add -P @aws-sdk/client-<service>@<range>
+   yarn workspace @aligent/aws-wrappers add -D @aws-sdk/client-<service>@<range>
    ```
-   Never hand-edit `package.json`. ESLint's `@nx/dependency-checks` rule will flag unused deps via `--fix` if you install too early — install per-service as you implement.
+   Never hand-edit `package.json`. ESLint's `@nx/dependency-checks` rule will flag unused deps via `--fix` if you install too early — install per-service as you implement. Add the client to the `yarn add` command under "Installation" in the package `README.md`.
 3. **Create the folder**: `packages/aws-wrappers/src/<service>/`, with `<service>.ts` and `<service>.test.ts`.
 4. **Implement the class** following the locked-in conventions above. Mirror the structure of an existing service of similar shape — `SecretsManagerService` is the simplest skeleton; `DynamoDBService` is the most complex.
 5. **Add tests with `aws-sdk-client-mock`**. Default-construction test (`expect(() => new XService()).not.toThrow()`) plus targeted coverage on non-trivial methods. For any method that uses an SDK paginator (`paginate*`), pass a real client instance via the constructor — see "Testing notes" below.
