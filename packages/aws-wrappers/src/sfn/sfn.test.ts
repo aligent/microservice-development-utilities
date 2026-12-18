@@ -73,6 +73,30 @@ describe('StepFunctionsService', () => {
 
             await expect(service.listExecutions({ stateMachineArn })).resolves.toEqual([]);
         });
+
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            sfnMock
+                .on(ListExecutionsCommand)
+                .resolvesOnce({ executions: [runningExecution('arn-1')], nextToken: 'tok' })
+                .resolves({ executions: [runningExecution('arn-2')] });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+            const input = { stateMachineArn };
+
+            await service.listExecutions(input);
+
+            expect(input).toStrictEqual({ stateMachineArn });
+        });
+
+        it('starts from a caller-supplied nextToken', async () => {
+            sfnMock.on(ListExecutionsCommand).resolves({ executions: [] });
+            const service = new StepFunctionsService({ client: new SFNClient({}) });
+
+            await service.listExecutions({ stateMachineArn, nextToken: 'start' });
+
+            expect(sfnMock.commandCalls(ListExecutionsCommand)[0]?.args[0].input.nextToken).toBe(
+                'start'
+            );
+        });
     });
 
     describe('hasRunningExecution', () => {

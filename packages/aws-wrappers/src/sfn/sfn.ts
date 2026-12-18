@@ -63,7 +63,7 @@ export class StepFunctionsService {
      */
     async listExecutions(input: ListExecutionsCommandInput): Promise<ExecutionListItem[]> {
         this.logger.info('Listing Step Functions executions', { input });
-        const paginator = paginateListExecutions({ client: this.client }, input);
+        const paginator = paginateListExecutions({ client: this.client }, { ...input });
         return collectItems(paginator, page => page.executions);
     }
 

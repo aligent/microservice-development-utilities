@@ -142,7 +142,7 @@ export class SchedulerService {
      */
     async listSchedules(input?: ListSchedulesCommandInput): Promise<ScheduleSummary[]> {
         this.logger.info('Listing schedules', { input });
-        const paginator = paginateListSchedules({ client: this.client }, input ?? {});
+        const paginator = paginateListSchedules({ client: this.client }, { ...input });
         return collectItems(paginator, page => page.Schedules);
     }
 
@@ -187,7 +187,7 @@ export class SchedulerService {
         input?: ListScheduleGroupsCommandInput
     ): Promise<ScheduleGroupSummary[]> {
         this.logger.info('Listing schedule groups', { input });
-        const paginator = paginateListScheduleGroups({ client: this.client }, input ?? {});
+        const paginator = paginateListScheduleGroups({ client: this.client }, { ...input });
         return collectItems(paginator, page => page.ScheduleGroups);
     }
 }

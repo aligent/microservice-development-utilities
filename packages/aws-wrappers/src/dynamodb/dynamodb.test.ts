@@ -1127,7 +1127,6 @@ describe('DynamoDBService', () => {
                 ExpressionAttributeValues: { ':p': 'pii-value' },
             });
             // Drain the generator so the log fires.
-            // Drain the generator so the log fires.
             const items = [];
             for await (const item of iterator) items.push(item);
 
@@ -1157,6 +1156,44 @@ describe('DynamoDBService', () => {
             }
 
             expect(items.map(i => i.pk)).toEqual(['1', '2', '3']);
+        });
+
+        // SDK paginators write each page's token back onto the input they are
+        // given. A caller that reuses its input (e.g. a module-level constant in
+        // a warm Lambda) would otherwise start its next walk from the last page.
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            ddbMock
+                .on(QueryCommand)
+                .resolvesOnce({ Items: [{ pk: '1' }], LastEvaluatedKey: { pk: '1' } })
+                .resolvesOnce({ Items: [{ pk: '2' }], LastEvaluatedKey: { pk: '2' } })
+                .resolves({ Items: [{ pk: '3' }] });
+            const service = buildService();
+            const input = { TableName, KeyConditionExpression: 'pk = :pk' };
+
+            const items = [];
+            for await (const item of service.paginateItems(input)) items.push(item);
+
+            expect(items).toEqual([{ pk: '1' }, { pk: '2' }, { pk: '3' }]);
+            expect(input).toStrictEqual({ TableName, KeyConditionExpression: 'pk = :pk' });
+        });
+
+        it('starts from a caller-supplied ExclusiveStartKey', async () => {
+            ddbMock.on(QueryCommand).resolves({ Items: [{ pk: '3' }] });
+            const service = buildService();
+
+            const items = [];
+            for await (const item of service.paginateItems({
+                TableName,
+                KeyConditionExpression: 'pk = :pk',
+                ExclusiveStartKey: { pk: '2' },
+            })) {
+                items.push(item);
+            }
+
+            expect(items).toEqual([{ pk: '3' }]);
+            expect(ddbMock.commandCalls(QueryCommand)[0]?.args[0].input.ExclusiveStartKey).toEqual({
+                pk: '2',
+            });
         });
 
         // `break` is the documented way to bound a read — `Limit` is a page
@@ -1229,6 +1266,40 @@ describe('DynamoDBService', () => {
             }
 
             expect(items.map(i => i.pk)).toEqual(['a', 'b', 'c']);
+        });
+
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            ddbMock
+                .on(ScanCommand)
+                .resolvesOnce({ Items: [{ pk: 'a' }], LastEvaluatedKey: { pk: 'a' } })
+                .resolvesOnce({ Items: [{ pk: 'b' }], LastEvaluatedKey: { pk: 'b' } })
+                .resolves({ Items: [{ pk: 'c' }] });
+            const service = buildService();
+            const input = { TableName };
+
+            const items = [];
+            for await (const item of service.paginateScan(input)) items.push(item);
+
+            expect(items).toEqual([{ pk: 'a' }, { pk: 'b' }, { pk: 'c' }]);
+            expect(input).toStrictEqual({ TableName });
+        });
+
+        it('starts from a caller-supplied ExclusiveStartKey', async () => {
+            ddbMock.on(ScanCommand).resolves({ Items: [{ pk: 'c' }] });
+            const service = buildService();
+
+            const items = [];
+            for await (const item of service.paginateScan({
+                TableName,
+                ExclusiveStartKey: { pk: 'b' },
+            })) {
+                items.push(item);
+            }
+
+            expect(items).toEqual([{ pk: 'c' }]);
+            expect(ddbMock.commandCalls(ScanCommand)[0]?.args[0].input.ExclusiveStartKey).toEqual({
+                pk: 'b',
+            });
         });
     });
 });
