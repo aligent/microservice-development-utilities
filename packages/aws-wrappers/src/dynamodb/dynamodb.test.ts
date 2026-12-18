@@ -215,6 +215,93 @@ describe('DynamoDBService', () => {
             expect(result.UnprocessedItems).toBeUndefined();
         });
 
+        describe('when a chunk is retried', () => {
+            const writes = putRequests(2);
+
+            beforeEach(() => {
+                ddbMock
+                    .on(BatchWriteCommand)
+                    .resolvesOnce({
+                        UnprocessedItems: { [TableName]: writes.slice(1) },
+                        ConsumedCapacity: [{ TableName, CapacityUnits: 10 }],
+                        ItemCollectionMetrics: { [TableName]: [{ SizeEstimateRangeGB: [0, 1] }] },
+                    })
+                    .resolves({
+                        ConsumedCapacity: [{ TableName, CapacityUnits: 3 }],
+                        ItemCollectionMetrics: { [TableName]: [{ SizeEstimateRangeGB: [1, 2] }] },
+                    });
+            });
+
+            const retriedWrite = async () => {
+                const promise = buildService().batchWrite({
+                    RequestItems: { [TableName]: writes },
+                    ReturnConsumedCapacity: 'TOTAL',
+                    ReturnItemCollectionMetrics: 'SIZE',
+                });
+                await vi.runAllTimersAsync();
+                return promise;
+            };
+
+            it('returns the consumed capacity of every attempt, in order', async () => {
+                const result = await retriedWrite();
+
+                expect(result.ConsumedCapacity).toEqual([
+                    { TableName, CapacityUnits: 10 },
+                    { TableName, CapacityUnits: 3 },
+                ]);
+            });
+
+            it('merges the collection metrics of every attempt per table, in order', async () => {
+                const result = await retriedWrite();
+
+                expect(result.ItemCollectionMetrics).toEqual({
+                    [TableName]: [{ SizeEstimateRangeGB: [0, 1] }, { SizeEstimateRangeGB: [1, 2] }],
+                });
+            });
+        });
+
+        it('carries the capacity and collection metrics of every attempt on the error', async () => {
+            const unprocessed = putRequests(2);
+            let attempt = 0;
+            ddbMock.on(BatchWriteCommand).callsFake(() => {
+                attempt += 1;
+                return {
+                    UnprocessedItems: { [TableName]: unprocessed },
+                    ConsumedCapacity: [{ TableName, CapacityUnits: attempt }],
+                    ItemCollectionMetrics: {
+                        [TableName]: [{ SizeEstimateRangeGB: [attempt - 1, attempt] }],
+                    },
+                };
+            });
+            const service = buildService();
+
+            const error = await settle(
+                service.batchWrite({
+                    RequestItems: { [TableName]: unprocessed },
+                    ReturnConsumedCapacity: 'TOTAL',
+                    ReturnItemCollectionMetrics: 'SIZE',
+                })
+            );
+
+            const { results } = error as BatchOperationError<BatchWriteCommandOutput>;
+            expect(results[0]?.ConsumedCapacity).toEqual([
+                { TableName, CapacityUnits: 1 },
+                { TableName, CapacityUnits: 2 },
+                { TableName, CapacityUnits: 3 },
+                { TableName, CapacityUnits: 4 },
+                { TableName, CapacityUnits: 5 },
+            ]);
+            expect(results[0]?.ItemCollectionMetrics).toEqual({
+                [TableName]: [
+                    { SizeEstimateRangeGB: [0, 1] },
+                    { SizeEstimateRangeGB: [1, 2] },
+                    { SizeEstimateRangeGB: [2, 3] },
+                    { SizeEstimateRangeGB: [3, 4] },
+                    { SizeEstimateRangeGB: [4, 5] },
+                ],
+            });
+        });
+
         it('makes no SDK call and returns an empty output for empty input', async () => {
             const service = buildService();
 
@@ -588,6 +675,61 @@ describe('DynamoDBService', () => {
             expect(result.ConsumedCapacity).toEqual([
                 { TableName: 'a', CapacityUnits: 50 },
                 { TableName: 'b', CapacityUnits: 1 },
+            ]);
+        });
+
+        it('returns the consumed capacity of every attempt when a chunk is retried', async () => {
+            ddbMock
+                .on(BatchGetCommand)
+                .resolvesOnce({
+                    Responses: { [TableName]: [{ pk: 'a' }] },
+                    UnprocessedKeys: { [TableName]: { Keys: [{ pk: 'b' }] } },
+                    ConsumedCapacity: [{ TableName, CapacityUnits: 10 }],
+                })
+                .resolves({
+                    Responses: { [TableName]: [{ pk: 'b' }] },
+                    ConsumedCapacity: [{ TableName, CapacityUnits: 3 }],
+                });
+            const service = buildService();
+
+            const promise = service.batchGet({
+                RequestItems: { [TableName]: { Keys: [{ pk: 'a' }, { pk: 'b' }] } },
+                ReturnConsumedCapacity: 'TOTAL',
+            });
+            await vi.runAllTimersAsync();
+            const result = await promise;
+
+            expect(result.ConsumedCapacity).toEqual([
+                { TableName, CapacityUnits: 10 },
+                { TableName, CapacityUnits: 3 },
+            ]);
+        });
+
+        it('carries the consumed capacity of every attempt on the error', async () => {
+            let attempt = 0;
+            ddbMock.on(BatchGetCommand).callsFake(() => {
+                attempt += 1;
+                return {
+                    UnprocessedKeys: { [TableName]: { Keys: [{ pk: 'a' }] } },
+                    ConsumedCapacity: [{ TableName, CapacityUnits: attempt }],
+                };
+            });
+            const service = buildService();
+
+            const error = await settle(
+                service.batchGet({
+                    RequestItems: { [TableName]: { Keys: [{ pk: 'a' }] } },
+                    ReturnConsumedCapacity: 'TOTAL',
+                })
+            );
+
+            const { results } = error as BatchOperationError<BatchGetCommandOutput>;
+            expect(results[0]?.ConsumedCapacity).toEqual([
+                { TableName, CapacityUnits: 1 },
+                { TableName, CapacityUnits: 2 },
+                { TableName, CapacityUnits: 3 },
+                { TableName, CapacityUnits: 4 },
+                { TableName, CapacityUnits: 5 },
             ]);
         });
 
