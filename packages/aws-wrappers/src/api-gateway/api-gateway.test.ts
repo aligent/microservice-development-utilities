@@ -96,6 +96,19 @@ describe('APIGatewayService', () => {
                 includeValues: true,
             });
         });
+
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            apiGatewayMock
+                .on(GetApiKeysCommand)
+                .resolvesOnce({ items: [{ id: 'k1' }], position: 'next' })
+                .resolvesOnce({ items: [{ id: 'k2' }] });
+            const service = new APIGatewayService({ client: new APIGatewayClient({}) });
+            const input = { limit: 1 };
+
+            await service.getApiKeys(input);
+
+            expect(input).toStrictEqual({ limit: 1 });
+        });
     });
 
     describe('getApiKey', () => {

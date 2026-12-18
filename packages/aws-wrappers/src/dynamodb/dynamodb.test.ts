@@ -1127,7 +1127,6 @@ describe('DynamoDBService', () => {
                 ExpressionAttributeValues: { ':p': 'pii-value' },
             });
             // Drain the generator so the log fires.
-            // Drain the generator so the log fires.
             const items = [];
             for await (const item of iterator) items.push(item);
 
@@ -1191,6 +1190,7 @@ describe('DynamoDBService', () => {
                 items.push(item);
             }
 
+            expect(items).toEqual([{ pk: '3' }]);
             expect(ddbMock.commandCalls(QueryCommand)[0]?.args[0].input.ExclusiveStartKey).toEqual({
                 pk: '2',
             });
@@ -1296,6 +1296,7 @@ describe('DynamoDBService', () => {
                 items.push(item);
             }
 
+            expect(items).toEqual([{ pk: 'c' }]);
             expect(ddbMock.commandCalls(ScanCommand)[0]?.args[0].input.ExclusiveStartKey).toEqual({
                 pk: 'b',
             });
