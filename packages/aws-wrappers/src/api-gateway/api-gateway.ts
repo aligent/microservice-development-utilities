@@ -50,7 +50,7 @@ export class APIGatewayService {
     async getRestApis(input: GetRestApisCommandInput = {}): Promise<RestApi[]> {
         this.logger.info('Fetching REST APIs', { input });
         return collectItems(
-            paginateGetRestApis({ client: this.client }, input),
+            paginateGetRestApis({ client: this.client }, { ...input }),
             page => page.items
         );
     }
@@ -85,7 +85,7 @@ export class APIGatewayService {
     async getResources(input: GetResourcesCommandInput): Promise<Resource[]> {
         this.logger.info('Fetching REST API resources', { input });
         return collectItems(
-            paginateGetResources({ client: this.client }, input),
+            paginateGetResources({ client: this.client }, { ...input }),
             page => page.items
         );
     }

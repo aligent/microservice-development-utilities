@@ -676,7 +676,7 @@ export class DynamoDBService {
         this.logger.info('Paginating DynamoDB query', {
             input: redactInput(this.logger, input, QUERY_SAFE_FIELDS),
         });
-        const paginator = paginateQuery({ client: this.client }, input);
+        const paginator = paginateQuery({ client: this.client }, { ...input });
         for await (const page of paginator) {
             if (!page.Items) continue;
             for (const item of page.Items) yield item as T;
@@ -698,7 +698,7 @@ export class DynamoDBService {
         this.logger.info('Paginating DynamoDB scan', {
             input: redactInput(this.logger, input, SCAN_SAFE_FIELDS),
         });
-        const paginator = paginateScan({ client: this.client }, input);
+        const paginator = paginateScan({ client: this.client }, { ...input });
         for await (const page of paginator) {
             if (!page.Items) continue;
             for (const item of page.Items) yield item as T;

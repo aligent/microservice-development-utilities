@@ -51,6 +51,30 @@ describe('APIGatewayService', () => {
 
             await expect(service.getRestApis()).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
         });
+
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            apiGatewayMock
+                .on(GetRestApisCommand)
+                .resolvesOnce({ items: [{ id: 'a' }], position: 'next' })
+                .resolvesOnce({ items: [{ id: 'b' }] });
+            const service = new APIGatewayService({ client: new APIGatewayClient({}) });
+            const input = { limit: 1 };
+
+            await service.getRestApis(input);
+
+            expect(input).toStrictEqual({ limit: 1 });
+        });
+
+        it('starts from a caller-supplied position', async () => {
+            apiGatewayMock.on(GetRestApisCommand).resolves({ items: [] });
+            const service = new APIGatewayService({ client: new APIGatewayClient({}) });
+
+            await service.getRestApis({ position: 'start' });
+
+            expect(apiGatewayMock.commandCalls(GetRestApisCommand)[0]?.args[0].input.position).toBe(
+                'start'
+            );
+        });
     });
 
     describe('getApiKeys', () => {
@@ -121,6 +145,30 @@ describe('APIGatewayService', () => {
                 restApiId: 'api1',
                 embed: ['methods'],
             });
+        });
+
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            apiGatewayMock
+                .on(GetResourcesCommand)
+                .resolvesOnce({ items: [{ id: 'r1', path: '/' }], position: 'next' })
+                .resolvesOnce({ items: [{ id: 'r2', path: '/orders' }] });
+            const service = new APIGatewayService({ client: new APIGatewayClient({}) });
+            const input = { restApiId: 'api1' };
+
+            await service.getResources(input);
+
+            expect(input).toStrictEqual({ restApiId: 'api1' });
+        });
+
+        it('starts from a caller-supplied position', async () => {
+            apiGatewayMock.on(GetResourcesCommand).resolves({ items: [] });
+            const service = new APIGatewayService({ client: new APIGatewayClient({}) });
+
+            await service.getResources({ restApiId: 'api1', position: 'start' });
+
+            expect(
+                apiGatewayMock.commandCalls(GetResourcesCommand)[0]?.args[0].input.position
+            ).toBe('start');
         });
     });
 });

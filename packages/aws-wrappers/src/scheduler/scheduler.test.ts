@@ -52,6 +52,30 @@ describe('SchedulerService', () => {
 
             await expect(service.listSchedules()).resolves.toEqual([]);
         });
+
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            schedulerMock
+                .on(ListSchedulesCommand)
+                .resolvesOnce({ Schedules: [{ Name: 's1' }], NextToken: 'tok' })
+                .resolves({ Schedules: [{ Name: 's2' }] });
+            const service = new SchedulerService({ client: new SchedulerClient({}) });
+            const input = { GroupName: 'default' };
+
+            await service.listSchedules(input);
+
+            expect(input).toStrictEqual({ GroupName: 'default' });
+        });
+
+        it('starts from a caller-supplied NextToken', async () => {
+            schedulerMock.on(ListSchedulesCommand).resolves({ Schedules: [] });
+            const service = new SchedulerService({ client: new SchedulerClient({}) });
+
+            await service.listSchedules({ NextToken: 'start' });
+
+            expect(
+                schedulerMock.commandCalls(ListSchedulesCommand)[0]?.args[0].input.NextToken
+            ).toBe('start');
+        });
     });
 
     describe('listScheduleGroups', () => {
@@ -74,6 +98,30 @@ describe('SchedulerService', () => {
             const service = new SchedulerService({ client: new SchedulerClient({}) });
 
             await expect(service.listScheduleGroups()).resolves.toEqual([]);
+        });
+
+        it("leaves the caller's input unchanged after walking every page", async () => {
+            schedulerMock
+                .on(ListScheduleGroupsCommand)
+                .resolvesOnce({ ScheduleGroups: [{ Name: 'g1' }], NextToken: 'tok' })
+                .resolves({ ScheduleGroups: [{ Name: 'g2' }] });
+            const service = new SchedulerService({ client: new SchedulerClient({}) });
+            const input = { NamePrefix: 'g' };
+
+            await service.listScheduleGroups(input);
+
+            expect(input).toStrictEqual({ NamePrefix: 'g' });
+        });
+
+        it('starts from a caller-supplied NextToken', async () => {
+            schedulerMock.on(ListScheduleGroupsCommand).resolves({ ScheduleGroups: [] });
+            const service = new SchedulerService({ client: new SchedulerClient({}) });
+
+            await service.listScheduleGroups({ NextToken: 'start' });
+
+            expect(
+                schedulerMock.commandCalls(ListScheduleGroupsCommand)[0]?.args[0].input.NextToken
+            ).toBe('start');
         });
     });
 
