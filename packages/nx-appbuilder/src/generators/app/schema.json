@@ -14,12 +14,12 @@
         },
         "description": {
             "type": "string",
-            "description": "Short description of the app",
+            "description": "Short description of the app (at most 255 characters). Defaults to \"<displayName> (Adobe App Builder app)\" when omitted or blank, since @adobe/aio-commerce-lib-app rejects an empty one.",
             "x-prompt": "Short description of the app"
         },
         "displayName": {
             "type": "string",
-            "description": "Human-readable display name (defaults to title-cased app name)"
+            "description": "Human-readable display name: at most 50 characters, using only letters, digits, spaces and _ . : ( ) - , @ / (@adobe/aio-commerce-lib-app rejects anything else). Defaults to the title-cased app name when omitted or blank."
         },
         "hasAdminUI": {
             "type": "boolean",
@@ -56,7 +56,7 @@
         },
         "hasEvents": {
             "type": "boolean",
-            "description": "Will the app subscribe to Adobe IO events?",
+            "description": "Will the app subscribe to Adobe Commerce or external events? Subscriptions are declared under `eventing` in app.commerce.config.ts, so this implies the commerce lib (app management) is required.",
             "default": false,
             "x-prompt": "Will the app subscribe to Adobe IO events?"
         },

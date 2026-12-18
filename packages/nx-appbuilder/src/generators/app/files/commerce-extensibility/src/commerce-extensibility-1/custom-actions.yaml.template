@@ -1,0 +1,64 @@
+<%_
+const hasAnyAction = hasCommerceWebhooks || hasEvents;
+_%>
+# Runtime packages for the `commerce/extensibility/1` extension that this app
+# owns. ext.config.yaml pulls this file in with `$include` under
+# `runtimeManifest.packages`, so every top-level key here is a package.
+#
+# Declare here any action that app.commerce.config.ts references from
+# `webhooks` (`runtimeAction`) or `eventing` (`runtimeActions`). The lib's
+# pre-app-build hook only resolves those references against this extension's
+# manifest, so an action declared under `application` in app.config.yaml fails
+# the build. Webhook actions must also be web actions. Actions nothing
+# references (REST endpoints, cron jobs) can stay in app.config.yaml.
+#
+# - Keep package names out of ext.config.yaml. A package declared in both
+#   files is not merged: the one in ext.config.yaml wins and this one is
+#   silently dropped. That rules out the lib's `app-management` package.
+# - Package-level `inputs` belong to this package alone. Nothing is inherited
+#   from the `application` package in app.config.yaml.
+# - Paths are relative to this file, not the app root.
+<%_ if (!hasAnyAction) { _%>
+#
+# For example:
+#
+# <%= extensibilityPackageName %>:
+#     license: Apache-2.0
+#     actions:
+#         webhook-sample:
+#             function: ../actions/webhook-sample.ts
+#             web: 'yes'
+#             runtime: nodejs:<%= nodeMajor %>
+#             inputs:
+#                 LOG_LEVEL: debug
+#             annotations:
+#                 require-adobe-auth: true
+#                 final: true
+{}
+<%_ } else { _%>
+<%= extensibilityPackageName %>:
+    license: Apache-2.0
+    actions:
+<%_ if (hasCommerceWebhooks) { _%>
+        webhook-sample:
+            function: ../actions/webhook-sample.ts
+            web: 'yes'
+            runtime: nodejs:<%= nodeMajor %>
+            inputs:
+                LOG_LEVEL: debug
+            annotations:
+                require-adobe-auth: true
+                final: true
+<%_ } _%>
+<%_ if (hasEvents) { _%>
+        handle-sample-event:
+            function: ../actions/handle-sample-event.ts
+            web: 'yes'
+            runtime: nodejs:<%= nodeMajor %>
+            inputs:
+                LOG_LEVEL: debug
+            annotations:
+                require-adobe-auth: true
+                final: true
+<%_ } _%>
+<%_ } _%>

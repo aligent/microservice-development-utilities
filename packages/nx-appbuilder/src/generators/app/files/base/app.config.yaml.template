@@ -1,6 +1,9 @@
 <%_
 const usesCommerceExtensions = usesCommerceLib;
-const hasAnyAction = hasRestActions || hasEvents || hasScheduledActions || hasCommerceWebhooks;
+// Actions that app.commerce.config.ts references (`webhooks`, `eventing`) are
+// declared in src/commerce-extensibility-1/custom-actions.yaml instead: the lib
+// only resolves those references against that extension's manifest.
+const hasAnyAction = hasRestActions || hasScheduledActions;
 const preBuildSteps = ['./hooks/check-action-types.sh'];
 if (hasAdminUI) preBuildSteps.push('./hooks/check-web-types.sh', './hooks/generate-action-registry.sh');
 const preAppBuild = preBuildSteps.join(' && ');
@@ -28,17 +31,6 @@ application:
                             require-adobe-auth: true
                             final: true
 <%_ } _%>
-<%_ if (hasEvents) { _%>
-                    handle-sample-event:
-                        function: src/actions/handle-sample-event.ts
-                        web: 'yes'
-                        runtime: nodejs:<%= nodeMajor %>
-                        inputs:
-                            LOG_LEVEL: debug
-                        annotations:
-                            require-adobe-auth: true
-                            final: true
-<%_ } _%>
 <%_ if (hasScheduledActions) { _%>
                     cron-sample:
                         function: src/actions/cron-sample.ts
@@ -47,17 +39,6 @@ application:
                         inputs:
                             LOG_LEVEL: debug
                         annotations:
-                            final: true
-<%_ } _%>
-<%_ if (hasCommerceWebhooks) { _%>
-                    webhook-sample:
-                        function: src/actions/webhook-sample.ts
-                        web: 'yes'
-                        runtime: nodejs:<%= nodeMajor %>
-                        inputs:
-                            LOG_LEVEL: debug
-                        annotations:
-                            require-adobe-auth: true
                             final: true
 <%_ } _%>
 <%_ } _%>

@@ -18,6 +18,9 @@ export default defineConfig({
     // Beyond `menu`, this section also accepts `order`, `product` and `customer`
     // keys for grid columns, mass actions and order view buttons. See
     // https://github.com/adobe/aio-commerce-sdk/blob/main/packages/aio-commerce-lib-app/docs/usage.md
+    //
+    // A `runtimeAction` in here must be declared in the `commerce/backend-ui/2`
+    // manifest, not app.config.yaml — see src/commerce-backend-ui-2/ext.config.yaml.
     adminUi: {
         menu: {
             id: '<%= appSlug %>',
@@ -66,7 +69,9 @@ export default defineConfig({
 <%_ if (hasEvents) { _%>
     eventing: {
         // Commerce events fire from Adobe Commerce instances. Subscribe a
-        // runtime action by name; pre-app-build wires it up.
+        // runtime action as `<package>/<action>`; pre-app-build wires it up.
+        // The action must be declared in
+        // src/commerce-extensibility-1/custom-actions.yaml, or the build fails.
         commerce: [
             {
                 provider: {
@@ -83,7 +88,7 @@ export default defineConfig({
                             { name: 'order.increment_id' },
                             { name: 'order.customer_email' },
                         ],
-                        runtimeActions: ['<%= runtimePackageName %>/handle-sample-event'],
+                        runtimeActions: ['<%= extensibilityPackageName %>/handle-sample-event'],
                     },
                 ],
             },
@@ -101,7 +106,7 @@ export default defineConfig({
                         name: 'be-observer.sample_event',
                         label: 'Sample external event',
                         description: 'Use case description for the event.',
-                        runtimeActions: ['<%= runtimePackageName %>/handle-sample-event'],
+                        runtimeActions: ['<%= extensibilityPackageName %>/handle-sample-event'],
                     },
                 ],
             },
@@ -110,7 +115,9 @@ export default defineConfig({
 <%_ } _%>
 <%_ if (hasCommerceWebhooks) { _%>
     // Each webhook binds a Commerce extensibility hook to one of your runtime
-    // actions (declared in app.config.yaml). At install time the lib provisions
+    // web actions, declared in src/commerce-extensibility-1/custom-actions.yaml
+    // (pre-app-build rejects a `runtimeAction` it can't find in that extension's
+    // manifest, so app.config.yaml won't do). At install time the lib provisions
     // the subscription on the Commerce instance. The lib rejects an empty list,
     // so a sample bound to `src/actions/webhook-sample.ts` is declared here —
     // replace it, or send to an external URL instead by dropping
@@ -123,7 +130,7 @@ export default defineConfig({
             label: 'Sample order placement hook',
             description: 'Placeholder webhook scaffolded by the generator. Replace me.',
             category: 'validation',
-            runtimeAction: '<%= runtimePackageName %>/webhook-sample',
+            runtimeAction: '<%= extensibilityPackageName %>/webhook-sample',
             requireAdobeAuth: true,
             webhook: {
                 webhook_method: 'observer.sales_order_place_before',

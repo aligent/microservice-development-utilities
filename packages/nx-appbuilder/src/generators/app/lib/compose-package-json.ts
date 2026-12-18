@@ -82,8 +82,10 @@ const ADMIN_UI_DEV_DEPS = pickVersions(TEMPLATE.devDependencies, [
     '@types/react',
     '@types/react-dom',
     // `scripts/generate-action-registry.mjs` reads action declarations straight
-    // out of app.config.yaml rather than shelling out to `aio app get-url`.
-    'js-yaml',
+    // out of app.config.yaml rather than shelling out to `aio app get-url`, with
+    // the loader `aio` uses so `$include`s merge the same way as at build time.
+    // `@adobe/aio-commerce-lib-app` depends on it too, but only transitively.
+    '@adobe/aio-cli-lib-app-config',
 ]);
 
 export function writePackageJson(tree: Tree, options: NormalizedSchema): void {

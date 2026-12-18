@@ -5,10 +5,10 @@
  * Why this exists:
  *   `aio app build` writes a `config.json` into each extension's web-src, but it
  *   only contains the action URLs for that *one* extension. Our custom actions
- *   are declared in `app.config.yaml` under the `application` scope (so they all
- *   live in one place), which means they never appear in the backend-ui
- *   extension's `config.json` — and under `commerce/backend-ui/2` that extension
- *   has no web actions of its own at all.
+ *   are spread across the `application` scope and the commerce extensions
+ *   (actions that app.commerce.config.ts references must be declared in the
+ *   extension that uses them), so most never appear in the backend-ui
+ *   extension's `config.json`.
  *
  * Why it computes URLs itself:
  *   `aio app get-url --json` would resolve every scope for us, but it throws for
@@ -16,17 +16,19 @@
  *   @adobe/aio-cli-plugin-app / aio-lib-runtime) — which is exactly the shape of
  *   a `commerce/backend-ui/2` extension. A web action's URL is fully determined
  *   by the runtime host and namespace plus its package and action name, so this
- *   derives the same map from `app.config.yaml` (following `$include`s, across
- *   the application and every extension) and the selected workspace's `.env`.
+ *   derives the same map from `app.config.yaml` (across the application and
+ *   every extension) and the selected workspace's `.env`.
  *
- * This keeps action-URL resolution static (no runtime lookups) while letting all
- * custom actions be declared in a single location.
+ * The config is loaded with `coalesce` from `@adobe/aio-cli-lib-app-config`,
+ * the loader `aio` itself and `@adobe/aio-commerce-lib-app` use, so `$include`
+ * directives resolve exactly as they do at build time — including the way an
+ * included file merges with the keys beside its `$include`.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import yaml from 'js-yaml';
+import appConfigLib from '@adobe/aio-cli-lib-app-config';
 
 const appRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const outFile = join(
@@ -55,31 +57,11 @@ if (!namespace) {
 const apihost = new URL(process.env.AIO_runtime_apihost ?? 'https://adobeioruntime.net');
 const actionBaseUrl = `${apihost.protocol}//${namespace}.${apihost.host}/api/v1/web`;
 
-/** Loads a YAML file, replacing every `{ $include: <path> }` node with its content. */
-function loadYamlWithIncludes(file) {
-    const resolveIncludes = (node) => {
-        if (Array.isArray(node)) return node.map(resolveIncludes);
-        if (node === null || typeof node !== 'object') return node;
-        if (typeof node.$include === 'string') {
-            return loadYamlWithIncludes(resolve(dirname(file), node.$include));
-        }
-        return Object.fromEntries(
-            Object.entries(node).map(([key, value]) => [key, resolveIncludes(value)])
-        );
-    };
-    return resolveIncludes(yaml.load(readFileSync(file, 'utf-8')));
-}
-
-const appConfig = loadYamlWithIncludes(join(appRoot, 'app.config.yaml'));
+const { config: appConfig } = await appConfigLib.coalesce(join(appRoot, 'app.config.yaml'));
 
 // Every scope that can declare actions: the standalone application plus each
-// extension point. Package names are unique per namespace, so merging them into
-// one map is what `aio app get-url` would have produced.
+// extension point.
 const scopes = [appConfig?.application, ...Object.values(appConfig?.extensions ?? {})];
-const packages = Object.assign(
-    {},
-    ...scopes.map((scope) => scope?.runtimeManifest?.packages ?? {})
-);
 
 // Only web-exported actions are reachable from the browser. `web` is a string
 // in the manifest (`'yes'`, `'raw'`, `'no'`), but YAML also accepts a bare
@@ -87,11 +69,17 @@ const packages = Object.assign(
 const isWebAction = (action) =>
     ['yes', 'true', 'raw'].includes(String(action?.web ?? 'no').toLowerCase());
 
+// Walk every action rather than merging package maps: one package can be
+// declared in several scopes (the lib's own `app-management` package is), and
+// a package-level merge would keep only the last scope's actions.
 const registry = {};
-for (const [packageName, pkg] of Object.entries(packages)) {
-    for (const [actionName, action] of Object.entries(pkg?.actions ?? {})) {
-        if (!isWebAction(action)) continue;
-        registry[`${packageName}/${actionName}`] = `${actionBaseUrl}/${packageName}/${actionName}`;
+for (const scope of scopes) {
+    for (const [packageName, pkg] of Object.entries(scope?.runtimeManifest?.packages ?? {})) {
+        for (const [actionName, action] of Object.entries(pkg?.actions ?? {})) {
+            if (!isWebAction(action)) continue;
+            registry[`${packageName}/${actionName}`] =
+                `${actionBaseUrl}/${packageName}/${actionName}`;
+        }
     }
 }
 

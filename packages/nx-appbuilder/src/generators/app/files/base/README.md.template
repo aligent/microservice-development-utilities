@@ -38,13 +38,32 @@ Everything under `src/*/.generated/` is written by the lib during
 target of the `#app.commerce.config` import alias, which the lib also adds to
 `package.json`.
 
-The lib's generated `installation` action (under `commerce/extensibility/1`)
-binds the `AIO_COMMERCE_AUTH_IMS_*` inputs — client id, client secrets,
-technical account id and email, org id, scopes — plus
-`AIO_COMMERCE_CONFIG_ENCRYPTION_KEY` from `.env`. `aio app use` does not write
-these: they come from the project's server-to-server credential in the Adobe
-Developer Console, and `aio app deploy` warns about each one that is missing.
-Set them in `.env` before the first deploy.
+The lib's generated `association` and `installation` actions (under
+`commerce/extensibility/1`) receive the workspace's OAuth server-to-server
+credential through the `include-ims-credentials` annotation, so the workspace
+needs that credential in the Adobe Developer Console. The business
+configuration actions also bind `AIO_COMMERCE_CONFIG_ENCRYPTION_KEY` from
+`.env`, which `aio app use` does not write; set it before the first deploy.
+
+### Where to declare actions
+
+The lib's `pre-app-build` hook fails unless every action that
+`app.commerce.config.ts` references is declared in the extension that uses it:
+
+- Actions referenced from `webhooks` or `eventing` go in
+  `src/commerce-extensibility-1/custom-actions.yaml`. That file is included
+  into the extension's `ext.config.yaml`, which the lib otherwise owns, so edit
+  `custom-actions.yaml` and leave `ext.config.yaml` alone. Its `function` paths
+  are relative to it (`../actions/<name>.ts`), and its package names must not
+  appear in `ext.config.yaml` (a package declared in both is silently dropped
+  from `custom-actions.yaml`).
+<%_ if (hasAdminUI) { _%>
+- Actions referenced from `adminUi` go in the `commerce/backend-ui/2`
+  extension; see the comment at the top of
+  `src/commerce-backend-ui-2/ext.config.yaml`.
+<%_ } _%>
+- Anything nothing references (REST endpoints, cron jobs) stays under
+  `application` in `app.config.yaml`.
 
 If you import `#app.commerce.config` from your own action code, add an ambient
 declaration under `global-types/` for the fields you read. The alias resolves to
