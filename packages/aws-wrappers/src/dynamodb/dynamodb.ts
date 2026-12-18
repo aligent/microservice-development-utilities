@@ -516,8 +516,8 @@ export class DynamoDBService {
      * keys remain unprocessed after a chunk's final attempt. `results` holds one
      * output aggregated over all chunks: the merged `Responses` retrieved so far
      * and the `ConsumedCapacity` of every attempt, plus every still-pending key
-     * under `UnprocessedKeys` (table options
-     * included, in the caller's order), ready to pass as `RequestItems` to retry.
+     * under `UnprocessedKeys` (table options included, in the caller's order),
+     * ready to pass as `RequestItems` to retry.
      * `failed` has one entry per pending key with `code: 'UnprocessedKeys'` and
      * an `id` of `<table>[<index>]`, the key's position in that table's `Keys`
      * as the caller passed it. That index does **not** point into `results`:
@@ -584,24 +584,25 @@ export class DynamoDBService {
      * Each chunk retries its `UnprocessedItems` with jittered exponential
      * backoff, up to 5 attempts (200ms base delay). The returned output
      * concatenates `ConsumedCapacity` and `ItemCollectionMetrics` (per table)
-     * across attempts and chunks; its `UnprocessedItems` is empty.
+     * across attempts and chunks; its `UnprocessedItems` has nothing pending.
      *
      * @throws {@link BatchOperationError} once every chunk has been attempted, if
      * items remain unprocessed after a chunk's final attempt. `results` holds one
      * output aggregated over all chunks, with the `ConsumedCapacity` and
      * `ItemCollectionMetrics` of every attempt. Its `UnprocessedItems` are every
-     * write still to retry, in the caller's order, ready to pass as `RequestItems`.
-     * `failed` has one entry per pending write with `code: 'UnprocessedItems'`
-     * and an `id` of `<table>[<index>]`, the write's position in that table's
-     * list as the caller passed it. That index does **not** point into
-     * `results`: `results[0].UnprocessedItems[<table>]` holds only the pending
-     * writes, so use the id against your own input and `results` to retry. If
-     * DynamoDB reports a write that matches none sent, it is still retried and
-     * counted, and its id is `<table>[?]`. The `failed` list never carries item data;
-     * `results` does, as it is data the caller supplied, so don't log the error
-     * object itself (see {@link BatchOperationError}). Request-level SDK
-     * exceptions propagate unchanged and immediately, so earlier chunks may
-     * already have been written.
+     * write still to retry, in the caller's order, ready to pass as
+     * `RequestItems`. `failed` has one entry per pending write with
+     * `code: 'UnprocessedItems'` and an `id` of `<table>[<index>]`, the write's
+     * position in that table's list as the caller passed it. That index does
+     * **not** point into `results`: `results[0].UnprocessedItems[<table>]` holds
+     * only the pending writes, so use the id against your own input and
+     * `results` to retry. If DynamoDB reports a write that matches none sent, it
+     * is still retried and counted, and its id is `<table>[?]`. The `failed`
+     * list never carries item data; `results` does, as it is data the caller
+     * supplied, so don't log the error object itself (see
+     * {@link BatchOperationError}). Request-level SDK exceptions propagate
+     * unchanged and immediately, so earlier chunks may already have been
+     * written.
      */
     async batchWrite(input: BatchWriteCommandInput): Promise<BatchWriteCommandOutput> {
         this.logger.info('Batch writing DynamoDB items', {
