@@ -15,23 +15,22 @@ runtimeManifest:
     # This package definition is auto-generated. Do not remove or manually edit.
     app-management:
       license: Apache-2.0
+      inputs:
+        LOG_LEVEL: $LOG_LEVEL
       actions:
         config:
           function: .generated/actions/app-management/config.js
           web: yes
           runtime: nodejs:<%= nodeMajor %>
           inputs:
-            LOG_LEVEL: $LOG_LEVEL
             AIO_COMMERCE_CONFIG_ENCRYPTION_KEY: $AIO_COMMERCE_CONFIG_ENCRYPTION_KEY
           annotations:
-            require-adobe-auth: true
             final: true
+            require-adobe-auth: true
         scope-tree:
           function: .generated/actions/app-management/scope-tree.js
           web: yes
           runtime: nodejs:<%= nodeMajor %>
-          inputs:
-            LOG_LEVEL: $LOG_LEVEL
           annotations:
-            require-adobe-auth: true
             final: true
+            require-adobe-auth: true

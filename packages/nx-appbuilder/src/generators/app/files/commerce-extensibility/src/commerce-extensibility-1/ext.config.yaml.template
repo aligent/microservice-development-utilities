@@ -1,7 +1,8 @@
-# Seed only. `@adobe/aio-commerce-lib-app` rewrites this file during its
-# pre-app-build hook — but app.config.yaml's `$include` is resolved before any
-# hook runs, so the file has to exist on disk first. The content mirrors what the
-# lib (2.0) generates so the first build doesn't produce a spurious diff.
+# Seed only. `@adobe/aio-commerce-lib-app` rewrites the `app-management`
+# package below (`generate actions`, which the postinstall hook runs) — but
+# app.config.yaml's `$include` is resolved before any hook runs, so the file has
+# to exist on disk first. The content mirrors what the lib (2.3) generates so the
+# first regeneration doesn't produce a spurious diff.
 hooks:
   pre-app-build: EXTENSION=extensibility/1 npx aio-commerce-lib-app hooks pre-app-build
   post-app-deploy: EXTENSION=extensibility/1 npx aio-commerce-lib-app hooks post-app-deploy
@@ -18,16 +19,22 @@ operations:
 
 runtimeManifest:
   packages:
+    # This app's own packages: the actions app.commerce.config.ts references
+    # from `webhooks` and `eventing`. Add and change them in custom-actions.yaml,
+    # never here — the lib leaves this line alone when it regenerates the file.
+    # It must stay under `packages`: an `$include` merges shallowly, so higher
+    # up this file's own `runtimeManifest` would replace the included one.
+    $include: ./custom-actions.yaml
     # This package definition is auto-generated. Do not remove or manually edit.
     app-management:
       license: Apache-2.0
+      inputs:
+        LOG_LEVEL: $LOG_LEVEL
       actions:
         app-config:
           function: .generated/actions/app-management/app-config.js
           web: yes
           runtime: nodejs:<%= nodeMajor %>
-          inputs:
-            LOG_LEVEL: $LOG_LEVEL
           annotations:
             final: true
             require-adobe-auth: true
@@ -35,25 +42,17 @@ runtimeManifest:
           function: .generated/actions/app-management/association.js
           web: yes
           runtime: nodejs:<%= nodeMajor %>
-          inputs:
-            LOG_LEVEL: $LOG_LEVEL
           annotations:
             final: true
             require-adobe-auth: true
+            include-ims-credentials: true
         installation:
           function: .generated/actions/app-management/installation.js
           web: yes
           runtime: nodejs:<%= nodeMajor %>
-          inputs:
-            LOG_LEVEL: $LOG_LEVEL
-            AIO_COMMERCE_AUTH_IMS_CLIENT_ID: $AIO_COMMERCE_AUTH_IMS_CLIENT_ID
-            AIO_COMMERCE_AUTH_IMS_CLIENT_SECRETS: $AIO_COMMERCE_AUTH_IMS_CLIENT_SECRETS
-            AIO_COMMERCE_AUTH_IMS_TECHNICAL_ACCOUNT_ID: $AIO_COMMERCE_AUTH_IMS_TECHNICAL_ACCOUNT_ID
-            AIO_COMMERCE_AUTH_IMS_TECHNICAL_ACCOUNT_EMAIL: $AIO_COMMERCE_AUTH_IMS_TECHNICAL_ACCOUNT_EMAIL
-            AIO_COMMERCE_AUTH_IMS_ORG_ID: $AIO_COMMERCE_AUTH_IMS_ORG_ID
-            AIO_COMMERCE_AUTH_IMS_SCOPES: $AIO_COMMERCE_AUTH_IMS_SCOPES
           annotations:
             final: true
             require-adobe-auth: true
+            include-ims-credentials: true
           limits:
             timeout: 600000

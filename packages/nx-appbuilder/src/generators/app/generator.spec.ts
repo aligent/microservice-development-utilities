@@ -451,6 +451,13 @@ describe('app generator', () => {
             expect(yaml).toContain('src/commerce-backend-ui-2/ext.config.yaml');
         });
 
+        it('never writes an empty description, which lib-app rejects at build time', () => {
+            // This suite generates without `description`, as a skipped prompt would.
+            const cfg = readText(tree, 'my-app/app.commerce.config.ts');
+            expect(cfg).not.toContain("description: '',");
+            expect(cfg.match(/description: 'My App \(Adobe App Builder app\)',/g)).toHaveLength(2);
+        });
+
         it('declares the menu through adminUi in app.commerce.config.ts', () => {
             const cfg = readText(tree, 'my-app/app.commerce.config.ts');
             expect(cfg).toContain('adminUi:');
@@ -492,12 +499,13 @@ describe('app generator', () => {
             const script = readText(tree, 'my-app/scripts/generate-action-registry.mjs');
             expect(script).not.toContain("'get-url'");
             expect(script).not.toContain('execFileSync');
-            expect(script).toContain("from 'js-yaml'");
+            expect(script).toContain("from '@adobe/aio-cli-lib-app-config'");
             expect(script).toContain('AIO_runtime_namespace');
             expect(script).toContain('app.config.yaml');
 
             const pkg = readJson(tree, 'my-app/package.json');
-            expect(pkg.devDependencies['js-yaml']).toBeDefined();
+            expect(pkg.devDependencies['@adobe/aio-cli-lib-app-config']).toBeDefined();
+            expect(pkg.devDependencies['js-yaml']).toBeUndefined();
         });
 
         it('ships the Babel support files the 2.0 lib would otherwise write mid-build', () => {
@@ -515,6 +523,15 @@ describe('app generator', () => {
             expect(ext).toContain('pre-app-build: EXTENSION=backend-ui/2');
             expect(ext).toContain('pre-app-dev: EXTENSION=backend-ui/2');
             expect(ext).toContain('pre-app-run: EXTENSION=backend-ui/2');
+        });
+
+        it('leaves the backend-ui/2 runtimeManifest out until an adminUi entry needs one', () => {
+            // The scaffold's `adminUi` names no runtime actions, and the lib never
+            // writes a runtimeManifest here; the seed only documents the pattern.
+            const ext = readText(tree, 'my-app/src/commerce-backend-ui-2/ext.config.yaml');
+            expect(ext).not.toMatch(/^runtimeManifest:/m);
+            expect(ext).toContain('$include: ./custom-actions.yaml');
+            expect(tree.exists('my-app/src/commerce-backend-ui-2/custom-actions.yaml')).toBe(false);
         });
 
         it('protects the menu item behind a per-app ACL resource', () => {
@@ -615,6 +632,17 @@ describe('app generator', () => {
             const yaml = readText(tree, 'my-app/app.config.yaml');
             expect(yaml).toContain('commerce/configuration/1');
         });
+
+        it('seeds an empty custom-actions.yaml when nothing references an action', () => {
+            // `$include` rejects a file that doesn't load as an object, and a
+            // comment-only YAML file loads as `undefined`.
+            const custom = readText(
+                tree,
+                'my-app/src/commerce-extensibility-1/custom-actions.yaml'
+            );
+            expect(custom).toMatch(/^\{\}$/m);
+            expect(custom).not.toMatch(/^myAppExtensibility:/m);
+        });
     });
 
     describe('hasCommerceWebhooks', () => {
@@ -634,13 +662,8 @@ describe('app generator', () => {
             // build. The sample points at an action that actually exists.
             const cfg = readText(tree, 'my-app/app.commerce.config.ts');
             expect(cfg).toContain('webhooks: [');
-            expect(cfg).toContain("runtimeAction: 'myApp/webhook-sample'");
-
+            expect(cfg).toContain("runtimeAction: 'myAppExtensibility/webhook-sample'");
             expect(tree.exists('my-app/src/actions/webhook-sample.ts')).toBe(true);
-            const yaml = readText(tree, 'my-app/app.config.yaml');
-            expect(yaml).toContain('webhook-sample:');
-            expect(yaml).toContain('src/actions/webhook-sample.ts');
-            expect(yaml).not.toContain('actions: {}');
 
             // Replies go through the lib's response helpers, not a hand-rolled
             // `{ op }` body, so the dependency has to be declared too.
@@ -651,6 +674,41 @@ describe('app generator', () => {
 
             const pkg = readJson(tree, 'my-app/package.json');
             expect(pkg.dependencies['@adobe/aio-commerce-lib-webhooks']).toBeDefined();
+        });
+
+        it('declares the webhook action in the extensibility extension, not the application', () => {
+            // lib-app's pre-app-build resolves `runtimeAction` only against the
+            // commerce/extensibility/1 manifest; an `application` action fails it.
+            const custom = readText(
+                tree,
+                'my-app/src/commerce-extensibility-1/custom-actions.yaml'
+            );
+            expect(custom).toMatch(/^myAppExtensibility:$/m);
+            expect(custom).toContain('webhook-sample:');
+            // Paths in an included file resolve from that file's directory.
+            expect(custom).toContain('function: ../actions/webhook-sample.ts');
+            expect(custom).toContain("web: 'yes'");
+
+            const yaml = readText(tree, 'my-app/app.config.yaml');
+            expect(yaml).not.toContain('webhook-sample');
+            expect(yaml).toContain('actions: {}');
+        });
+
+        it('includes custom-actions.yaml under runtimeManifest.packages, beside app-management', () => {
+            // An `$include` merges shallowly with the keys beside it, so it has
+            // to sit at `packages` level: higher up, the file's own
+            // `runtimeManifest` would replace the included packages.
+            const ext = readText(tree, 'my-app/src/commerce-extensibility-1/ext.config.yaml');
+            expect(ext).toMatch(
+                /^runtimeManifest:\n {2}packages:\n(?: {4}#.*\n)* {4}\$include: \.\/custom-actions\.yaml\n/m
+            );
+            expect(ext).toMatch(/^ {4}app-management:$/m);
+        });
+
+        it('seeds the app-management package the way lib-app 2.3 regenerates it', () => {
+            const ext = readText(tree, 'my-app/src/commerce-extensibility-1/ext.config.yaml');
+            expect(ext).toContain('include-ims-credentials: true');
+            expect(ext).not.toContain('AIO_COMMERCE_AUTH_IMS_');
         });
     });
 
@@ -699,22 +757,27 @@ describe('app generator', () => {
             expect(pkg.dependencies['@adobe/aio-lib-events']).toBeDefined();
         });
 
-        it('registers the event handler in app.config.yaml', () => {
-            const yaml = readText(tree, 'my-app/app.config.yaml');
-            expect(yaml).toContain('handle-sample-event:');
+        it('binds the handler through an eventing block, pulling in the commerce lib', () => {
+            // Subscriptions only exist as `eventing` in app.commerce.config.ts,
+            // so hasEvents alone renders the commerce-extensibility subtree.
+            const cfg = readText(tree, 'my-app/app.commerce.config.ts');
+            expect(cfg).toContain('eventing:');
+            expect(cfg).toContain("runtimeActions: ['myAppExtensibility/handle-sample-event']");
+
+            const pkg = readJson(tree, 'my-app/package.json');
+            expect(pkg.dependencies['@adobe/aio-commerce-lib-app']).toBeDefined();
         });
 
-        it('emits an eventing block in app.commerce.config.ts when commerce-lib is on', async () => {
-            // hasEvents alone does NOT pull in commerce-lib, so verify the eventing
-            // block only appears when paired with a commerce flag.
-            const treeCombined = createTreeWithEmptyWorkspace({ formatter: 'none' });
-            await generate(treeCombined, {
-                name: 'my-app',
-                hasEvents: true,
-                hasCommerceWebhooks: true,
-            });
-            const cfg = readText(treeCombined, 'my-app/app.commerce.config.ts');
-            expect(cfg).toContain('eventing:');
+        it('declares the handler in the extensibility extension, not the application', () => {
+            // lib-app resolves `eventing` runtimeActions against the
+            // commerce/extensibility/1 manifest alone.
+            const custom = readText(
+                tree,
+                'my-app/src/commerce-extensibility-1/custom-actions.yaml'
+            );
+            expect(custom).toContain('handle-sample-event:');
+            expect(custom).toContain('function: ../actions/handle-sample-event.ts');
+            expect(readText(tree, 'my-app/app.config.yaml')).not.toContain('handle-sample-event');
         });
     });
 

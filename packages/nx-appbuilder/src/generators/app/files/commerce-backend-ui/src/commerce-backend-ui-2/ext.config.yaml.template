@@ -5,14 +5,27 @@
 #
 # The dev/run hooks reset `NODE_ENV` in `.env` to development so the Parcel
 # build (and the Babel preset under web-src/.babelrc) picks the right mode.
+#
+# The lib never writes a `runtimeManifest` here. When an `adminUi` entry in
+# app.commerce.config.ts names a `runtimeAction` (grid columns, mass actions,
+# view buttons), pre-app-build fails unless that action is declared in this
+# extension. Do it the way src/commerce-extensibility-1 does: add
+#
+#   runtimeManifest:
+#     packages:
+#       $include: ./custom-actions.yaml
+#
+# and declare a package of its own in custom-actions.yaml (not the one used by
+# commerce/extensibility/1: each extension deploys its own copy of a package).
+# Paths in that file are relative to it.
 hooks:
-    pre-app-build: EXTENSION=backend-ui/2 npx aio-commerce-lib-app hooks pre-app-build
-    pre-app-dev: EXTENSION=backend-ui/2 npx aio-commerce-lib-app hooks pre-app-dev
-    pre-app-run: EXTENSION=backend-ui/2 npx aio-commerce-lib-app hooks pre-app-run
+  pre-app-build: EXTENSION=backend-ui/2 npx aio-commerce-lib-app hooks pre-app-build
+  pre-app-dev: EXTENSION=backend-ui/2 npx aio-commerce-lib-app hooks pre-app-dev
+  pre-app-run: EXTENSION=backend-ui/2 npx aio-commerce-lib-app hooks pre-app-run
 
 operations:
-    view:
-        - type: web
-          impl: index.html
+  view:
+    - type: web
+      impl: index.html
 
 web: web-src

@@ -21,6 +21,7 @@ function makeOptions(overrides: Partial<NormalizedSchema> = {}): NormalizedSchem
         appRoot: 'my-app',
         packageName: '@aligent/my-app',
         runtimePackageName: 'myApp',
+        extensibilityPackageName: 'myAppExtensibility',
         appSlug: 'my_app',
         nodeVersion: '24.0.1',
         ...overrides,
@@ -31,6 +32,7 @@ function makeOptions(overrides: Partial<NormalizedSchema> = {}): NormalizedSchem
         (base.hasAdminUI ||
             base.hasBusinessConfig ||
             base.hasCommerceWebhooks ||
+            base.hasEvents ||
             base.hasCustomInstallSteps);
     return base;
 }
@@ -199,9 +201,18 @@ describe('writePackageJson', () => {
         });
 
         it('does NOT add commerce-lib deps when no commerce flag is set', () => {
-            writePackageJson(tree, makeOptions({ hasEvents: true, hasRestActions: true }));
+            writePackageJson(
+                tree,
+                makeOptions({ hasRestActions: true, hasScheduledActions: true })
+            );
             const pkg = readPackageJson(tree);
             expect(pkg.dependencies['@adobe/aio-commerce-lib-app']).toBeUndefined();
+        });
+
+        it('adds commerce-lib deps for events, since they bind through `eventing`', () => {
+            writePackageJson(tree, makeOptions({ hasEvents: true }));
+            const pkg = readPackageJson(tree);
+            expect(pkg.dependencies['@adobe/aio-commerce-lib-app']).toBeDefined();
         });
 
         it('adds @adobe/aio-lib-events when hasEvents', () => {
@@ -244,16 +255,16 @@ describe('writePackageJson', () => {
             });
         });
 
-        it('adds the admin-UI build tooling (Babel preset, js-yaml) as dev deps when hasAdminUI', () => {
+        it('adds the admin-UI build tooling (Babel preset, aio config loader) as dev deps when hasAdminUI', () => {
             // aio-commerce-lib-app 2.0 writes `.babelrc` and installs the preset
-            // mid-build if either is missing; the registry script parses
-            // app.config.yaml with js-yaml.
+            // mid-build if either is missing; the registry script loads
+            // app.config.yaml with the same loader `aio` uses.
             writePackageJson(tree, makeOptions({ hasAdminUI: true }));
             const pkg = readPackageJson(tree);
             expect(pkg.devDependencies).toMatchObject({
+                '@adobe/aio-cli-lib-app-config': expect.any(String),
                 '@babel/core': expect.any(String),
                 '@babel/preset-react': expect.any(String),
-                'js-yaml': expect.any(String),
             });
         });
 
@@ -263,7 +274,7 @@ describe('writePackageJson', () => {
             expect(pkg.dependencies['react']).toBeUndefined();
             expect(pkg.devDependencies['@types/react']).toBeUndefined();
             expect(pkg.devDependencies['@babel/preset-react']).toBeUndefined();
-            expect(pkg.devDependencies['js-yaml']).toBeUndefined();
+            expect(pkg.devDependencies['@adobe/aio-cli-lib-app-config']).toBeUndefined();
         });
     });
 

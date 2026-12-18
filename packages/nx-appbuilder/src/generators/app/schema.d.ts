@@ -39,8 +39,16 @@ export interface NormalizedSchema extends Required<AppGeneratorSchema> {
     appRoot: string;
     /** Scoped npm package name, e.g. "@aligent/my-app" */
     packageName: string;
-    /** lower-camel-case identifier for runtime manifest packages */
+    /** lower-camel-case identifier for the `application` runtime manifest package */
     runtimePackageName: string;
+    /**
+     * Runtime package for the actions `app.commerce.config.ts` references from
+     * `webhooks` and `eventing` (e.g. "myAppExtensibility"). The lib only resolves
+     * those against the `commerce/extensibility/1` manifest, so they live there,
+     * and a package name of their own keeps them clear of the lib's
+     * `app-management` package and of `runtimePackageName`.
+     */
+    extensibilityPackageName: string;
     /** snake_case slug used as `adminUi.menu.id` (e.g. "my_app") — hyphens are rejected there */
     appSlug: string;
     /** Full Node.js version read from the workspace's .nvmrc, e.g. "24.0.1" */

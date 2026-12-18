@@ -5,7 +5,23 @@ __metadata:
   version: 10
   cacheKey: 10c0
 
-"@adobe/aio-lib-core-config@npm:^5.0.0":
+"@adobe/aio-cli-lib-app-config@npm:^4.2.0":
+  version: 4.2.0
+  resolution: "@adobe/aio-cli-lib-app-config@npm:4.2.0"
+  dependencies:
+    "@adobe/aio-lib-core-config": "npm:^5"
+    "@adobe/aio-lib-core-logging": "npm:^3"
+    "@adobe/aio-lib-env": "npm:^3"
+    ajv: "npm:^8.12.0"
+    ajv-formats: "npm:^2.1.1"
+    fs-extra: "npm:^9.0.1"
+    js-yaml: "npm:^3.14.0"
+    lodash.clonedeep: "npm:^4.5.0"
+  checksum: 10c0/13d2a51603e1acf6cd84f63e693591c645e8bdc12257bd74f3c9c1e6c1400f691eab7d29f7d1321ccaa990588cbbcc2122d6efcef2f319e28009029c790864b3
+  languageName: node
+  linkType: hard
+
+"@adobe/aio-lib-core-config@npm:^5, @adobe/aio-lib-core-config@npm:^5.0.0":
   version: 5.0.1
   resolution: "@adobe/aio-lib-core-config@npm:5.0.1"
   dependencies:
@@ -194,6 +210,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aligent/microservice-development-utilities@workspace:."
   dependencies:
+    "@adobe/aio-cli-lib-app-config": "npm:^4.2.0"
     "@aligent/ts-code-standards": "npm:^5.0.1"
     "@aws-lambda-powertools/logger": "npm:^2.36.0"
     "@nx/devkit": "npm:24.1.0"
@@ -6616,6 +6633,20 @@ __metadata:
   languageName: node
   linkType: hard
 
+"ajv-formats@npm:^2.1.1":
+  version: 2.1.1
+  resolution: "ajv-formats@npm:2.1.1"
+  dependencies:
+    ajv: "npm:^8.0.0"
+  peerDependencies:
+    ajv: ^8.0.0
+  peerDependenciesMeta:
+    ajv:
+      optional: true
+  checksum: 10c0/e43ba22e91b6a48d96224b83d260d3a3a561b42d391f8d3c6d2c1559f9aa5b253bfb306bc94bbeca1d967c014e15a6efe9a207309e95b3eaae07fcbcdc2af662
+  languageName: node
+  linkType: hard
+
 "ajv-formats@npm:^3.0.1":
   version: 3.0.1
   resolution: "ajv-formats@npm:3.0.1"
@@ -6942,6 +6973,13 @@ __metadata:
   version: 0.4.0
   resolution: "asynckit@npm:0.4.0"
   checksum: 10c0/d73e2ddf20c4eb9337e1b3df1a0f6159481050a5de457c55b14ea2e5cb6d90bb69e004c9af54737a5ee0917fcf2c9e25de67777bbe58261847846066ba75bc9d
+  languageName: node
+  linkType: hard
+
+"at-least-node@npm:^1.0.0":
+  version: 1.0.0
+  resolution: "at-least-node@npm:1.0.0"
+  checksum: 10c0/4c058baf6df1bc5a1697cf182e2029c58cd99975288a13f9e70068ef5d6f4e1f1fd7c4d2c3c4912eae44797d1725be9700995736deca441b39f3e66d8dee97ef
   languageName: node
   linkType: hard
 
@@ -9514,6 +9552,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"fs-extra@npm:^9.0.1":
+  version: 9.1.0
+  resolution: "fs-extra@npm:9.1.0"
+  dependencies:
+    at-least-node: "npm:^1.0.0"
+    graceful-fs: "npm:^4.2.0"
+    jsonfile: "npm:^6.0.1"
+    universalify: "npm:^2.0.0"
+  checksum: 10c0/9b808bd884beff5cb940773018179a6b94a966381d005479f00adda6b44e5e3d4abf765135773d849cc27efe68c349e4a7b86acd7d3306d5932c14f3a4b17a92
+  languageName: node
+  linkType: hard
+
 "fs.realpath@npm:^1.0.0":
   version: 1.0.0
   resolution: "fs.realpath@npm:1.0.0"
@@ -11093,6 +11143,18 @@ __metadata:
   bin:
     js-yaml: bin/js-yaml.js
   checksum: 10c0/e341df211dece9d4b784849647ad7568b5b6a58a9ee58ead750482316d83276387343649fe4b71522705dc6c76acf97718588f23dc19443833ef3e75033af967
+  languageName: node
+  linkType: hard
+
+"js-yaml@npm:^3.14.0":
+  version: 3.15.3
+  resolution: "js-yaml@npm:3.15.3"
+  dependencies:
+    argparse: "npm:^1.0.7"
+    esprima: "npm:^4.0.0"
+  bin:
+    js-yaml: bin/js-yaml.js
+  checksum: 10c0/c630eb835c99a5c3ebca37f7a8b45202eff09b41152e767dcb42999ff1f237762a582239e5a60ca5544b1e83561eab0ea9d072caad73107be6c61c6936b62a00
   languageName: node
   linkType: hard
 

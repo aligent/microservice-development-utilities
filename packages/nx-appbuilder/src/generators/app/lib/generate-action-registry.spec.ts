@@ -34,17 +34,41 @@ application:
                         function: src/actions/cron-job.ts
                         web: 'no'
 extensions:
+    commerce/configuration/1:
+        $include: src/commerce-configuration-1/ext.config.yaml
     commerce/extensibility/1:
         $include: src/commerce-extensibility-1/ext.config.yaml
 `;
 
+// The `$include` sits beside a package declared inline, the way the generated
+// extensibility ext.config.yaml pulls in custom-actions.yaml.
 const EXT_CONFIG = `
 runtimeManifest:
     packages:
+        $include: ./custom-actions.yaml
         app-management:
             actions:
                 app-config:
                     function: .generated/actions/app-management/app-config.js
+                    web: yes
+`;
+
+const CUSTOM_ACTIONS = `
+myAppExtensibility:
+    actions:
+        webhook-sample:
+            function: ../actions/webhook-sample.ts
+            web: 'yes'
+`;
+
+// The lib declares its `app-management` package in this extension as well.
+const CONFIGURATION_EXT_CONFIG = `
+runtimeManifest:
+    packages:
+        app-management:
+            actions:
+                scope-tree:
+                    function: .generated/actions/app-management/scope-tree.js
                     web: yes
 `;
 
@@ -56,11 +80,13 @@ describe('generate-action-registry.mjs', () => {
         mkdirSync(path.join(appRoot, 'scripts'));
         mkdirSync(path.join(appRoot, 'src/commerce-backend-ui-2/web-src/src'), { recursive: true });
         mkdirSync(path.join(appRoot, 'src/commerce-extensibility-1'), { recursive: true });
-        mkdirSync(path.join(appRoot, 'node_modules'));
-        // The generated app depends on js-yaml; borrow this repo's copy.
+        mkdirSync(path.join(appRoot, 'src/commerce-configuration-1'), { recursive: true });
+        mkdirSync(path.join(appRoot, 'node_modules/@adobe'), { recursive: true });
+        // The generated app depends on the aio config loader; borrow this
+        // repo's copy (its own dependencies resolve from the real path).
         symlinkSync(
-            path.dirname(require.resolve('js-yaml/package.json')),
-            path.join(appRoot, 'node_modules/js-yaml')
+            path.dirname(require.resolve('@adobe/aio-cli-lib-app-config/package.json')),
+            path.join(appRoot, 'node_modules/@adobe/aio-cli-lib-app-config')
         );
         writeFileSync(
             path.join(appRoot, 'scripts/generate-action-registry.mjs'),
@@ -70,6 +96,14 @@ describe('generate-action-registry.mjs', () => {
         writeFileSync(
             path.join(appRoot, 'src/commerce-extensibility-1/ext.config.yaml'),
             EXT_CONFIG
+        );
+        writeFileSync(
+            path.join(appRoot, 'src/commerce-extensibility-1/custom-actions.yaml'),
+            CUSTOM_ACTIONS
+        );
+        writeFileSync(
+            path.join(appRoot, 'src/commerce-configuration-1/ext.config.yaml'),
+            CONFIGURATION_EXT_CONFIG
         );
     });
 
@@ -94,9 +128,16 @@ describe('generate-action-registry.mjs', () => {
         writeFileSync(path.join(appRoot, '.env'), 'AIO_runtime_namespace=12345-acme-stage\n');
         run();
 
+        // Covers both ways a naive merge loses actions: the packages beside a
+        // nested `$include` (app-management next to custom-actions.yaml), and a
+        // package declared in two extensions (app-management/scope-tree).
         expect(readRegistry()).toEqual({
             'app-management/app-config':
                 'https://12345-acme-stage.adobeioruntime.net/api/v1/web/app-management/app-config',
+            'app-management/scope-tree':
+                'https://12345-acme-stage.adobeioruntime.net/api/v1/web/app-management/scope-tree',
+            'myAppExtensibility/webhook-sample':
+                'https://12345-acme-stage.adobeioruntime.net/api/v1/web/myAppExtensibility/webhook-sample',
             'myApp/bare-bool':
                 'https://12345-acme-stage.adobeioruntime.net/api/v1/web/myApp/bare-bool',
             'myApp/get-config':
